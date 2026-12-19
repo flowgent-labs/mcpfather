@@ -100,7 +100,7 @@ func TestUpstreamEntryConfig_Fields(t *testing.T) {
 		Auth: UpstreamAuthConfig{
 			OIDC: UpstreamOIDCConfig{
 				Enabled:      true,
-				Issuer:       "https://idp.example.com",
+				DiscoveryURL: "https://idp.example.com/.well-known/openid-configuration",
 				ClientID:     "test-client",
 				ClientSecret: "test-secret",
 				Scopes:       "openid",
@@ -170,7 +170,7 @@ func TestTFSConfig_Defaults(t *testing.T) {
 		t.Errorf("server.tfs.base_uri = %q, want empty default", cfg.Server.TFS.BaseURI)
 	}
 	if cfg.Server.TFS.CleanJobTTLSeconds != "5m" {
-		t.Errorf("server.tfs.clean-job-ttl-seconds = %q, want 5m", cfg.Server.TFS.CleanJobTTLSeconds)
+		t.Errorf("server.tfs.clean_job_ttl_seconds = %q, want 5m", cfg.Server.TFS.CleanJobTTLSeconds)
 	}
 }
 

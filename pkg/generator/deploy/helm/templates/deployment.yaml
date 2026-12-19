@@ -1,3 +1,11 @@
+{{- $provider := include "__MCP_SERVER_NAME__.secretProvider" . -}}
+{{- $usesCSI := eq (include "__MCP_SERVER_NAME__.usesSecretCSI" .) "true" -}}
+{{- $secretDir := include "__MCP_SERVER_NAME__.secretDir" . -}}
+{{- $secretFile := include "__MCP_SERVER_NAME__.secretFileName" . -}}
+{{- $annotations := deepCopy .Values.podAnnotations -}}
+{{- if eq $provider "vault" -}}
+{{- $annotations = mergeOverwrite $annotations (include "__MCP_SERVER_NAME__.vaultAnnotations" . | fromYaml) -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -13,7 +21,7 @@ spec:
       {{- include "__MCP_SERVER_NAME__.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with .Values.podAnnotations }}
+      {{- with $annotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -44,49 +52,23 @@ spec:
             - http
             - --port
             - {{ .Values.service.port | quote }}
+            - --config
+            - /home/mcp/.__MCP_SERVER_NAME__/config.yaml
+            - --env-file
+            - {{ printf "%s/%s" $secretDir $secretFile | quote }}
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
-            {{- if .Values.config.mgmt.enabled }}
+            {{- if .Values.mcp_config.mgmt.enabled }}
             - name: mgmt
-              containerPort: {{ .Values.config.mgmt.port }}
+              containerPort: {{ .Values.mcp_config.mgmt.port }}
               protocol: TCP
             {{- end }}
           env:
             - name: HOME
               value: "/home/mcp"
-            {{- if and (eq .Values.secret.provider "static") .Values.config.upstream.default.auth.oidc.enabled (not .Values.config.upstream.default.auth.oidc.client_secret_file) }}
-            - name: MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "__MCP_SERVER_NAME__.secretName" . }}
-                  key: oidc_client_secret
-            {{- end }}
-            {{- if and (eq .Values.secret.provider "static") (eq .Values.config.upstream.default.auth.oidc.grant_type "password") }}
-            - name: MCP__UPSTREAM__DEFAULT__AUTH__OIDC__PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "__MCP_SERVER_NAME__.secretName" . }}
-                  key: oidc_password
-            {{- end }}
-            {{- if and (eq .Values.secret.provider "static") (or .Values.secret.static.create .Values.secret.static.externalName .Values.secret.static.webToken) }}
-            - name: MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "__MCP_SERVER_NAME__.secretName" . }}
-                  key: web_token
-                  optional: true
-            {{- end }}
-            {{- if and (eq .Values.secret.provider "static") (or .Values.secret.static.create .Values.secret.static.externalName .Values.secret.static.cookieToken) }}
-            - name: MCP__UPSTREAM__DEFAULT__AUTH__STATIC__COOKIE_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "__MCP_SERVER_NAME__.secretName" . }}
-                  key: cookie_token
-                  optional: true
-            {{- end }}
-          {{- if .Values.config.mgmt.enabled }}
+          {{- if .Values.mcp_config.mgmt.enabled }}
           livenessProbe:
             httpGet:
               path: /health
@@ -104,9 +86,9 @@ spec:
             - name: config
               mountPath: /home/mcp/.__MCP_SERVER_NAME__/config.yaml
               subPath: config.yaml
-            {{- if eq .Values.secret.provider "gcp" }}
-            - name: secrets
-              mountPath: /mnt/secrets
+            {{- if or (eq $provider "kubernetes") $usesCSI }}
+            - name: credentials
+              mountPath: {{ $secretDir }}
               readOnly: true
             {{- end }}
             {{- if .Values.persistence.enabled }}
@@ -119,10 +101,17 @@ spec:
         - name: config
           configMap:
             name: {{ include "__MCP_SERVER_NAME__.fullname" . }}-config
-        {{- if eq .Values.secret.provider "gcp" }}
-        - name: secrets
+        {{- if eq $provider "kubernetes" }}
+        - name: credentials
+          secret:
+            secretName: {{ required "secret.kubernetes.secretName is required" .Values.secret.kubernetes.secretName | quote }}
+            items:
+              - key: env
+                path: {{ $secretFile | quote }}
+        {{- else if $usesCSI }}
+        - name: credentials
           csi:
-            driver: {{ .Values.secret.gcp.csiDriver | quote }}
+            driver: {{ ternary "secrets-store-gke.csi.k8s.io" "secrets-store.csi.k8s.io" (and (eq $provider "gcp") (eq .Values.secret.gcp.providerName "gke")) }}
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "__MCP_SERVER_NAME__.fullname" . }}-spc

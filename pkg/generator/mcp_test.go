@@ -253,8 +253,12 @@ Example:
 	if proxyURL == "" {
 		proxyURL = os.Getenv("HTTPS_PROXY")
 	}
+	goProxy := os.Getenv("GOPROXY")
+	if goProxy == "" {
+		goProxy = "https://goproxy.cn,direct"
+	}
 	buildEnv := append(os.Environ(),
-		"GOPROXY=https://goproxy.cn,direct",
+		"GOPROXY="+goProxy,
 		"GOSUMDB=off",
 		"GOTOOLCHAIN=local",
 	)

@@ -137,6 +137,9 @@ func testBuildEnv(t *testing.T) []string {
 // mcpfatherBin returns the path to the mcpfather binary, building it if needed.
 func mcpfatherBin(t *testing.T) string {
 	t.Helper()
+	if binary := os.Getenv("MCPFATHER_TEST_GENERATOR"); binary != "" {
+		return binary
+	}
 	root, err := findRepoRoot()
 	if err != nil {
 		t.Fatalf("cannot find repo root: %v", err)
@@ -786,6 +789,59 @@ func TestAuth_TokenFileFallback(t *testing.T) {
 	}
 	if got := mock.requests[0].Authorization; got != "Bearer fileToken123" {
 		t.Errorf("Authorization = %q, want %q", got, "Bearer fileToken123")
+	}
+}
+
+func TestAuth_ConfigAndEnvFilePrecedence(t *testing.T) {
+	mock := startMockUpstream(okHandler())
+	defer mock.Close()
+	bin := buildServer(t, genProject(t, "echoHeaders", ""))
+	dir := t.TempDir()
+	cfg, dotenv, tokenFile := filepath.Join(dir, "runtime.yaml"), filepath.Join(dir, "runtime.env"), filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte("from-token-file\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const tokenKey = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
+	if err := os.WriteFile(cfg, fmt.Appendf(nil, `
+server:
+  read_timeout_seconds: ${FIXTURE_TIMEOUT:-30}
+upstream:
+  default:
+    endpoint: "${FIXTURE_ENDPOINT:-%s}"
+    auth:
+      static:
+        web_token: ${FIXTURE_TOKEN:-from-yaml-default}
+        web_token_file: %q
+`, mock.server.URL, tokenFile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, dotenv, want string
+		env                []string
+	}{
+		{"yaml_default", "", "Bearer from-yaml-default", nil},
+		{"dotenv_placeholder", "FIXTURE_TOKEN=from-dotenv\nFIXTURE_TIMEOUT=12\n", "Bearer from-dotenv", nil},
+		{"dotenv_over_yaml", tokenKey + "=from-dotenv-override\n", "Bearer from-dotenv-override", nil},
+		{"process_over_dotenv", tokenKey + "=from-dotenv\n", "Bearer from-process", []string{tokenKey + "=from-process"}},
+		{"empty_token_uses_file", tokenKey + "=\n", "Bearer from-token-file", nil},
+		{"empty_bearer", tokenKey + "=\n" + tokenKey + "_FILE=\n", "Bearer", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(dotenv, []byte(tc.dotenv), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := mock.requestCount()
+			out, stderr := runCLI(t, bin, tc.env, "-c", cfg, "-E", dotenv, "-t", "cli", "EchoHeaders")
+			if mock.requestCount() != before+1 || !strings.Contains(out, `"status":"ok"`) {
+				t.Fatalf("forwarding with explicit config files failed: %s\n%s", out, stderr)
+			}
+			if got := mock.requests[before].Authorization; got != tc.want {
+				t.Errorf("Authorization = %q, want %q", got, tc.want)
+			}
+			if tc.want == "Bearer" && !strings.Contains(stderr, "static web token is empty") {
+				t.Errorf("empty token warning missing: %s", stderr)
+			}
+		})
 	}
 }
 

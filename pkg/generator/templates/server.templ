@@ -14,7 +14,6 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"{{.VirtualImportPath}}/engine"
 	"{{.VirtualImportPath}}/pipeline"
 )
 
@@ -210,8 +209,7 @@ func NewMCPServer() (*server.MCPServer, error) {
 	}
 
 	// Register virtual tools from config
-	aggConfigPath := mcputils.VirtualConfigPath()
-	aggEngine, err := engine.New(aggConfigPath, &registryAdapter{}, &mcputils.NamedUpstreamHTTPClient{})
+	aggEngine, err := mcputils.NewVirtualEngine(&registryAdapter{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to load virtual tools: %v\n", err)
 	} else {

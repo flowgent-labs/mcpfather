@@ -60,8 +60,7 @@ server:
   auth:
     oidc:
       enabled: false
-      issuer: ""
-      jwks_uri: ""
+      discovery_url: ""
       audience: ""
       enable_client_token_claim_forward: true
   # ---- Temporary File System (TFS) Data Plane ----
@@ -77,7 +76,7 @@ server:
     # Empty means auto-detect from the inbound /mcp request Host/X-Forwarded-* headers.
     base_uri: ""
     # Completed temporary files older than this are removed by the background clean job.
-    clean-job-ttl-seconds: "5m"
+    clean_job_ttl_seconds: "5m"
 
 # ---- Logging ----
 logging:
@@ -116,11 +115,10 @@ upstream:
     auth:
       oidc:
         enabled: false
-        issuer: ""
+        discovery_url: ""
         client_id: ""
         client_secret: ""
         scopes: "openid"
-        token_url: ""
       static:
         web_token: ""
         web_token_file: ""

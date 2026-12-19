@@ -18,6 +18,10 @@ import (
 // binaries (kubectl, helm, k3s), starts a k3s cluster if none is reachable,
 // then probes the environment.
 func TestMain(m *testing.M) {
+	// HTTP fixtures and Helm rendering can run without bootstrapping a cluster.
+	if os.Getenv("MCPFATHER_IT_LOCAL_ONLY") == "1" {
+		os.Exit(m.Run())
+	}
 	cleanupStaleITResources()
 	autoSetup()
 	probeEnvironment()

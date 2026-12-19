@@ -445,11 +445,9 @@ build-with-otel-http: go.sum
 IMAGE_REPO ?= ghcr.io/$(GITHUB_REPOSITORY_OWNER)/$(MCP_SERVER_NAME)
 GITHUB_REPOSITORY_OWNER ?= flowgent-labs
 IMAGE_TAG  ?= $(VERSION)
-MCP_UPSTREAM_ENDPOINT  ?= $(MCP_UPSTREAM_ENDPOINT)
-MCP_UPSTREAM_TOKEN  ?= $(MCP_UPSTREAM_TOKEN)
-MCP_OIDC_ISSUER_URL  ?= $(MCP_OIDC_ISSUER_URL)
-MCP_OIDC_CLIENT_ID  ?= $(MCP_OIDC_CLIENT_ID)
-MCP_OIDC_CLIENT_SECRET  ?= $(MCP_OIDC_CLIENT_SECRET)
+HELM_NAMESPACE ?= default
+HELM_VALUES ?=
+HELM_SECRET_VALUES ?=
 
 build-image: build
 	docker build --build-arg VERSION=$(VERSION) --build-arg GIT_COMMIT=$(GIT_COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(IMAGE_REPO):$(IMAGE_TAG) -f deploy/docker/Dockerfile .
@@ -463,16 +461,10 @@ build-image-with-otel-http: build-with-otel-http
 build-image-with-otel: build-image-with-otel-grpc
 
 deploy: build-image
-	helm upgrade -i $(MCP_SERVER_NAME) deploy/helm \
-		--set image.repository=$(IMAGE_REPO) \
-		--set image.tag=$(IMAGE_TAG) \
-		--set config.upstream.default.endpoint=$(MCP_UPSTREAM_ENDPOINT) \
-		--set secret.static.create=true \
-		--set secret.static.webToken=$(MCP_UPSTREAM_TOKEN) \
-		--set config.upstream.default.auth.oidc.enabled=true \
-		--set config.upstream.default.auth.oidc.issuer=$(MCP_OIDC_ISSUER_URL) \
-		--set config.upstream.default.auth.oidc.client_id=$(MCP_OIDC_CLIENT_ID) \
-		--set secret.static.oidcClientSecret=$(MCP_OIDC_CLIENT_SECRET)
+	helm upgrade -i $(MCP_SERVER_NAME) deploy/helm --namespace "$(HELM_NAMESPACE)" \
+		$(if $(HELM_VALUES),-f "$(HELM_VALUES)") \
+		$(if $(HELM_SECRET_VALUES),-f "$(HELM_SECRET_VALUES)") \
+		--set image.repository=$(IMAGE_REPO) --set image.tag=$(IMAGE_TAG)
 `, serviceName)
 
 	if err := writeFileContent(g.outputDir, "Makefile", func() ([]byte, error) {

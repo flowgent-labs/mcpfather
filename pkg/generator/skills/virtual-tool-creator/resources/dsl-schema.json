@@ -468,17 +468,14 @@
         "audience": {
           "type": "string"
         },
+        "discovery_url": {
+          "type": "string"
+        },
         "enable_client_token_claim_forward": {
           "type": "boolean"
         },
         "enabled": {
           "type": "boolean"
-        },
-        "issuer": {
-          "type": "string"
-        },
-        "jwks_uri": {
-          "type": "string"
         }
       },
       "type": "object"
@@ -634,7 +631,7 @@
         "base_uri": {
           "type": "string"
         },
-        "clean-job-ttl-seconds": {
+        "clean_job_ttl_seconds": {
           "type": "string"
         },
         "enabled": {
@@ -673,7 +670,16 @@
     "UpstreamOIDCConfig": {
       "additionalProperties": false,
       "properties": {
+        "auth_method": {
+          "type": "string"
+        },
         "client_id": {
+          "type": "string"
+        },
+        "client_private_key": {
+          "type": "string"
+        },
+        "client_private_key_file": {
           "type": "string"
         },
         "client_secret": {
@@ -682,25 +688,16 @@
         "client_secret_file": {
           "type": "string"
         },
+        "discovery_url": {
+          "type": "string"
+        },
         "enabled": {
           "type": "boolean"
         },
-        "grant_type": {
-          "type": "string"
-        },
-        "issuer": {
-          "type": "string"
-        },
-        "password": {
+        "private_key_id": {
           "type": "string"
         },
         "scopes": {
-          "type": "string"
-        },
-        "token_url": {
-          "type": "string"
-        },
-        "username": {
           "type": "string"
         }
       },
@@ -749,6 +746,9 @@
         },
         "description": {
           "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
         },
         "input_schema": {
           "additionalProperties": {},

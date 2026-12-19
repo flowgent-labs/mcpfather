@@ -10,9 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpconfig"
+	"gopkg.in/yaml.v3"
 )
 
 // ---------------------------------------------------------------------------
@@ -55,7 +60,7 @@ const (
 	clusterUnknown clusterType = iota
 	clusterK3s
 	clusterContainerd
-	clusterOrbstack
+	clusterDocker
 	clusterRemote
 )
 
@@ -75,7 +80,15 @@ func detectCluster(t *testing.T) (clusterType, string) {
 		// Double-check orbstack is actually running
 		if out, err := exec.Command("orb", "info", "--format", "{{.Version}}").CombinedOutput(); err == nil {
 			t.Logf("orbstack detected: %s", strings.TrimSpace(string(out)))
-			return clusterOrbstack, ""
+			return clusterDocker, ""
+		}
+	}
+
+	if out, err := kubectlCmd("get", "nodes", "-o", "jsonpath={.items[*].status.nodeInfo.containerRuntimeVersion}").Output(); err == nil {
+		runtimes := strings.Fields(string(out))
+		if len(runtimes) == 1 && strings.HasPrefix(runtimes[0], "docker://") {
+			t.Log("Single-node Docker-backed cluster detected")
+			return clusterDocker, ""
 		}
 	}
 
@@ -120,7 +133,7 @@ func deployPrereqsOK(t *testing.T) (_kubectl, helm, docker string) {
 	if err != nil {
 		t.Skipf("helm not found in PATH — skipping deploy test")
 	}
-	docker, err = exec.LookPath("/bin/docker")
+	docker, err = exec.LookPath("docker")
 	if err != nil {
 		t.Skipf("docker not found in PATH — skipping deploy test")
 	}
@@ -233,19 +246,7 @@ func TestConfig_KubeconfigFallback(t *testing.T) {
 // deployNamespace creates a unique test namespace and returns its name.
 func deployNamespace(t *testing.T, kubectl string) string {
 	t.Helper()
-	ns := fmt.Sprintf("mcpfather-deploy-test-%d", time.Now().UnixNano()%100000)
-
-	// Clean up any leftover namespace from prior runs (ignore errors).
-	kubectlCmd("delete", "namespace", ns, "--ignore-not-found", "--timeout=30s").Run()
-
-	// Wait for any previous instance to be fully deleted.
-	for i := 0; i < 30; i++ {
-		out, _ := kubectlCmd("get", "namespace", ns, "-o", "jsonpath={.status.phase}").CombinedOutput()
-		if strings.TrimSpace(string(out)) != "Terminating" {
-			break
-		}
-		time.Sleep(2 * time.Second)
-	}
+	ns := fmt.Sprintf("mcpfather-deploy-test-%d", time.Now().UnixNano())
 
 	cmd := kubectlCmd("create", "namespace", ns)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -261,6 +262,10 @@ func deployNamespace(t *testing.T, kubectl string) string {
 // the image tag.
 func deployBuildImage(t *testing.T, docker, projectDir string) string {
 	t.Helper()
+	if image := os.Getenv("MCPFATHER_TEST_PREBUILT_IMAGE"); image != "" {
+		t.Logf("Using prebuilt test image: %s", image)
+		return image
+	}
 	binName := filepath.Base(projectDir)
 	imageTag := fmt.Sprintf("%s:test", binName)
 
@@ -318,8 +323,11 @@ func deployMakeImageAvailable(t *testing.T, docker, imageTag string, ct clusterT
 	t.Helper()
 
 	// Parse imageTag "name:tag"
-	parts := strings.SplitN(imageTag, ":", 2)
-	name, ver := parts[0], parts[1]
+	separator := strings.LastIndexByte(imageTag, ':')
+	if separator <= strings.LastIndexByte(imageTag, '/') || separator == len(imageTag)-1 {
+		t.Fatalf("test image must include a tag: %s", imageTag)
+	}
+	name, ver := imageTag[:separator], imageTag[separator+1:]
 
 	switch ct {
 
@@ -365,10 +373,7 @@ func deployMakeImageAvailable(t *testing.T, docker, imageTag string, ct clusterT
 		t.Logf("Loaded image into containerd cluster")
 		return fmt.Sprintf("docker.io/library/%s", name), ver
 
-	case clusterOrbstack:
-		// orbstack shares the docker daemon images with its k8s runtime,
-		// so a locally-built image is directly available.
-		t.Logf("orbstack: docker image should be directly available to cluster")
+	case clusterDocker:
 		return name, ver
 
 	case clusterRemote:
@@ -396,63 +401,26 @@ func deployMakeImageAvailable(t *testing.T, docker, imageTag string, ct clusterT
 	}
 }
 
-// deployHelmChart deploys the generated helm chart and returns (releaseName, k8sFullname).
-func deployHelmChart(t *testing.T, helm, kubectl, projectDir, imageRepo, imageTag, ns, upstreamURL string) (string, string) {
+func bootstrapKubernetesSecret(t *testing.T, chartDir, ns, payload string) {
 	t.Helper()
-	binName := filepath.Base(projectDir)
-	chartDir := filepath.Join(projectDir, "deploy", "helm")
-	releaseName := binName
-	// Avoid YAML numeric parsing (e.g. "001" → octal 1) by prefixing.
-	k8sFullname := "mcp-" + binName
-
-	// Uninstall first if exists
-	exec.Command(helm, "uninstall", releaseName, "-n", ns, "--ignore-not-found").Run()
-	time.Sleep(1 * time.Second)
-
-	args := []string{
-		"install", releaseName, chartDir,
-		"-n", ns,
-		"--set", fmt.Sprintf("fullnameOverride=%s", k8sFullname),
-		"--set", fmt.Sprintf("nameOverride=%s", k8sFullname),
-		"--set", fmt.Sprintf("image.repository=%s", imageRepo),
-		"--set", fmt.Sprintf("image.tag=%s", imageTag),
-		"--set", "image.pullPolicy=IfNotPresent",
-		"--set", fmt.Sprintf("config.upstream.default.endpoint=%s", upstreamURL),
-		"--set", "config.native_tools.expose.register_all_tools_by_default=true",
-		"--set", "config.logging.auth_verbose=false",
-		"--wait",
-		"--timeout", "120s",
+	dir := t.TempDir()
+	credentials := filepath.Join(dir, "credentials.env")
+	if err := os.WriteFile(credentials, []byte(payload), 0600); err != nil {
+		t.Fatal(err)
 	}
-
-	cmd := exec.Command(helm, args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("helm install failed: %v\n%s", err, out)
+	cmd := exec.Command("bash", filepath.Join(chartDir, "bootstrap", "secret-setup.sh"),
+		"kubernetes", "--env-file", credentials, "--namespace", ns)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	manifest, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bootstrap Kubernetes credentials: %v\n%s", err, stderr.String())
 	}
-	t.Logf("Helm release %s installed in namespace %s", releaseName, ns)
-
-	t.Cleanup(func() {
-		exec.Command(helm, "uninstall", releaseName, "-n", ns, "--ignore-not-found", "--timeout=30s").Run()
-	})
-	return releaseName, k8sFullname
-}
-
-// deployCreateSecret creates a k8s Secret.
-func deployCreateSecret(t *testing.T, kubectl, ns, k8sName, bearerToken, cookieToken string) {
-	t.Helper()
-	secretName := k8sName + "-secret"
-
-	kubectlCmd("delete", "secret", secretName, "-n", ns, "--ignore-not-found").Run()
-
-	cmd := kubectlCmd("create", "secret", "generic", secretName,
-		"-n", ns,
-		fmt.Sprintf("--from-literal=web_token=%s", bearerToken),
-		fmt.Sprintf("--from-literal=cookie_token=%s", cookieToken),
-		fmt.Sprintf("--from-literal=oidc_client_secret=%s", "test-oidc-secret"),
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("kubectl create secret: %v\n%s", err, out)
+	apply := kubectlCmd("apply", "--server-side", "--field-manager=mcp-secret-bootstrap", "-f", "-")
+	apply.Stdin = bytes.NewReader(manifest)
+	if out, err := apply.CombinedOutput(); err != nil {
+		t.Fatalf("apply Kubernetes credentials: %v\n%s", err, out)
 	}
-	t.Logf("Secret %s created in namespace %s", secretName, ns)
 }
 
 // waitForPodReady blocks until a pod matching app.kubernetes.io/name=name
@@ -548,18 +516,36 @@ func startHostMockUpstream(t *testing.T, handler http.HandlerFunc) (url string, 
 }
 
 // ---------------------------------------------------------------------------
-// Test: Deploy with auth — 401 validation
+// Test: Deploy with mounted credentials and download a binary file.
 // ---------------------------------------------------------------------------
 
 func TestDeploy_FullE2E(t *testing.T) {
 	kubectl, helm, docker := deployPrereqsOK(t)
 
-	mockURL, mockClose := startHostMockUpstream(t, okHandler())
+	pdf := deploymentTestPDF()
+	var authenticatedCalls atomic.Int32
+	mockURL, mockClose := startHostMockUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer deploy-test-token" || r.Header.Get("Cookie") != "session=deploy-test-cookie" {
+			http.Error(w, "upstream credentials missing", http.StatusUnauthorized)
+			return
+		}
+		authenticatedCalls.Add(1)
+		switch r.URL.Path {
+		case "/api/download":
+			w.Header().Set("Content-Type", "application/pdf")
+			w.Header().Set("Content-Disposition", `attachment; filename="report.pdf"`)
+			_, _ = w.Write(pdf)
+		case "/api/echo", "/api/hello":
+			okHandler()(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
 	defer mockClose()
 
 	ct, remoteRepo := detectCluster(t)
 
-	projectDir := genProject(t, "echoHeaders,sayHello", "")
+	projectDir := genProject(t, "echoHeaders,sayHello,downloadReport", "")
 	binName := filepath.Base(projectDir)
 	imageTag := deployBuildImage(t, docker, projectDir)
 	imageRepo, imageVer := deployMakeImageAvailable(t, docker, imageTag, ct, remoteRepo)
@@ -567,8 +553,10 @@ func TestDeploy_FullE2E(t *testing.T) {
 	ns := deployNamespace(t, kubectl)
 	k8sFullname := "mcp-" + binName
 
-	// Minimal deploy first (no persistence/secret/ingress)
 	chartDir := filepath.Join(projectDir, "deploy", "helm")
+	bootstrapKubernetesSecret(t, chartDir, ns,
+		"MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=deploy-test-token\n"+
+			"MCP__UPSTREAM__DEFAULT__AUTH__STATIC__COOKIE_TOKEN=session=deploy-test-cookie\n")
 	releaseName := binName
 	args := []string{
 		"install", releaseName, chartDir,
@@ -578,8 +566,8 @@ func TestDeploy_FullE2E(t *testing.T) {
 		"--set", fmt.Sprintf("image.repository=%s", imageRepo),
 		"--set", fmt.Sprintf("image.tag=%s", imageVer),
 		"--set", "image.pullPolicy=IfNotPresent",
-		"--set", fmt.Sprintf("config.upstream.default.endpoint=%s", mockURL),
-		"--set", "config.native_tools.expose.register_all_tools_by_default=true",
+		"--set", fmt.Sprintf("mcp_config.upstream.default.endpoint=%s", mockURL),
+		"--set", "mcp_config.native_tools.expose.register_all_tools_by_default=true",
 		"--wait", "--timeout", "60s",
 	}
 	if out, err := exec.Command(helm, args...).CombinedOutput(); err != nil {
@@ -597,13 +585,36 @@ func TestDeploy_FullE2E(t *testing.T) {
 
 	// Native tools
 	for _, toolName := range []string{"EchoHeaders", "SayHello"} {
-		resp, _ := mcpHTTPCall(t, baseURL, "tools/call", map[string]interface{}{
-			"name": toolName, "arguments": map[string]interface{}{},
-		})
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("%s: expected 200, got %d", toolName, resp.StatusCode)
+		result := callNativeTool(t, baseURL, toolName, nil)
+		if !strings.Contains(result, `"status":"ok"`) {
+			t.Errorf("%s: expected a successful upstream response, got %q", toolName, result)
 		}
-		resp.Body.Close()
+	}
+	result := mustDownloadResult(t, callNativeTool(t, baseURL, "DownloadReport", nil))
+	downloadURL, _ := result["url"].(string)
+	if result["name"] != "report.pdf" || result["size"] != float64(len(pdf)) || !strings.HasPrefix(downloadURL, baseURL+"/_/tfs/download/") {
+		t.Fatalf("unexpected authenticated download metadata: %#v", result)
+	}
+	download, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloaded, err := io.ReadAll(download.Body)
+	download.Body.Close()
+	if err != nil || download.StatusCode != http.StatusOK || download.Header.Get("Content-Type") != "application/pdf" || !bytes.Equal(downloaded, pdf) {
+		t.Fatalf("downloaded PDF differs from upstream: HTTP %d, %d/%d bytes, read error %v", download.StatusCode, len(downloaded), len(pdf), err)
+	}
+	second, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Body.Close()
+	if second.StatusCode != http.StatusNotFound {
+		t.Fatalf("second PDF download: HTTP %d, want 404", second.StatusCode)
+	}
+	t.Logf("Authenticated PDF verified byte-for-byte (%d bytes); second fetch returned 404", len(pdf))
+	if got := authenticatedCalls.Load(); got != 3 {
+		t.Fatalf("expected three authenticated upstream calls, got %d", got)
 	}
 
 	// tools/list
@@ -616,10 +627,36 @@ func TestDeploy_FullE2E(t *testing.T) {
 	t.Logf("tools/list response: %s", trimMsg(string(bodyBytes), 500))
 }
 
+func deploymentTestPDF() []byte {
+	var pdf bytes.Buffer
+	pdf.WriteString("%PDF-1.4\n")
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+	}
+	offsets := make([]int, len(objects))
+	for i, object := range objects {
+		offsets[i] = pdf.Len()
+		fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", i+1, object)
+	}
+	xref := pdf.Len()
+	fmt.Fprintf(&pdf, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&pdf, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	return pdf.Bytes()
+}
+
 func TestDeploy_HelmDefaultValues_LintsAndInstalls(t *testing.T) {
-	_, helm, _ := deployPrereqsOK(t)
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not available")
+	}
 	projectDir := genProject(t, "echoHeaders", "")
 	chartDir := filepath.Join(projectDir, "deploy", "helm")
+	secretFile := filepath.Base(projectDir) + ".secret.env"
 
 	// helm lint (client-side only, needs no image build or cluster)
 	lintCmd := exec.Command(helm, "lint", chartDir)
@@ -632,9 +669,9 @@ func TestDeploy_HelmDefaultValues_LintsAndInstalls(t *testing.T) {
 	tmplOut := helmTemplate(t, helm, chartDir,
 		"image.repository=example.com/mcp",
 		"image.tag=v1.0.0",
-		"config.upstream.default.endpoint=http://example.com",
-		"config.server.tfs.base_uri=https://files.example.test/mcp",
-		"config.server.tfs.clean_job_ttl_seconds=45s",
+		"mcp_config.upstream.default.endpoint=http://example.com",
+		"mcp_config.server.tfs.base_uri=https://files.example.test/mcp",
+		"mcp_config.server.tfs.clean_job_ttl_seconds=45s",
 	)
 	t.Logf("helm template: generated %d bytes", len(tmplOut))
 
@@ -646,75 +683,115 @@ func TestDeploy_HelmDefaultValues_LintsAndInstalls(t *testing.T) {
 	for _, want := range []string{
 		"command:\n            - /usr/local/bin/server",
 		"- --port\n            - \"8080\"",
-		"base_uri: \"https://files.example.test/mcp\"",
-		"clean-job-ttl-seconds: \"45s\"",
-		"port: 9991\n      pprof:",
+		"base_uri: https://files.example.test/mcp",
+		"clean_job_ttl_seconds: 45s",
+		"port: 9991",
 	} {
 		if !strings.Contains(tmplOut, want) {
 			t.Errorf("default helm template missing %q", want)
 		}
 	}
 
-	staticExternalOut := helmTemplate(t, helm, chartDir,
-		"image.repository=example.com/mcp",
-		"image.tag=v1.0.0",
-		"secret.provider=static",
-		"secret.static.externalName=external-mcp-secret",
-		"config.upstream.default.auth.oidc.enabled=true",
-		"config.upstream.default.auth.oidc.issuer=https://idp.example.com",
-		"config.upstream.default.auth.oidc.client_id=mcp-client",
-		"config.upstream.default.auth.oidc.grant_type=password",
-		"config.upstream.default.auth.oidc.username=mcp-user",
+	backendOIDCOut := helmTemplate(t, helm, chartDir,
+		"secret.kubernetes.secretName=external-mcp-secret",
+		"mcp_config.upstream.default.auth.oidc.enabled=true",
+		"mcp_config.upstream.default.auth.oidc.discovery_url=https://idp.example.com/.well-known/openid-configuration",
+		"mcp_config.upstream.default.auth.oidc.client_id=mcp-client",
+		"mcp_config.upstream.default.auth.static.web_token_file=/keys/static-token",
+		"mcp_config.upstream.reports.auth.oidc.enabled=true",
+		"mcp_config.upstream.reports.auth.oidc.auth_method=private_key_jwt",
+		"mcp_config.upstream.reports.auth.oidc.client_private_key=${MCP__UPSTREAM__REPORTS__AUTH__OIDC__CLIENT_PRIVATE_KEY}",
+		"mcp_config.upstream.reports.auth.oidc.client_private_key_file=/keys/reports.pem",
 	)
 	for _, want := range []string{
-		"name: external-mcp-secret",
-		"key: oidc_client_secret",
-		"name: MCP__UPSTREAM__DEFAULT__AUTH__OIDC__PASSWORD",
-		"key: oidc_password",
-		"client_id: \"mcp-client\"",
-		"grant_type: \"password\"",
-		"username: \"mcp-user\"",
-		"password: \"\"",
+		`secretName: "external-mcp-secret"`,
+		"key: env",
+		"mountPath: /var/secret",
+		`path: "` + secretFile + `"`,
+		`- "/var/secret/` + secretFile + `"`,
+		"client_id: mcp-client",
+		"auth_method: client_secret_basic",
+		"web_token_file: /keys/static-token",
+		"auth_method: private_key_jwt",
+		"client_private_key: ${MCP__UPSTREAM__REPORTS__AUTH__OIDC__CLIENT_PRIVATE_KEY}",
+		"client_private_key_file: /keys/reports.pem",
 	} {
-		if !strings.Contains(staticExternalOut, want) {
-			t.Errorf("static external secret template missing %q", want)
+		if !strings.Contains(backendOIDCOut, want) {
+			t.Errorf("per-backend OIDC template missing %q", want)
 		}
 	}
-	if strings.Contains(staticExternalOut, "clientId") || strings.Contains(staticExternalOut, "tokenUrl") || strings.Contains(staticExternalOut, "sampleRate") {
-		t.Error("helm template contains stale camelCase value keys")
+	if strings.Contains(backendOIDCOut, "secretKeyRef:") || strings.Contains(backendOIDCOut, "kind: Secret\n") {
+		t.Error("the chart should mount the credential bundle from an existing Secret")
 	}
 
-	gcpOut := helmTemplate(t, helm, chartDir,
-		"image.repository=example.com/mcp",
-		"image.tag=v1.0.0",
-		"secret.provider=gcp",
-		"secret.gcp.projectId=my-gcp-project",
-		"secret.gcp.secretId=mcp-secrets",
-		"config.upstream.default.auth.oidc.enabled=true",
-		"config.upstream.default.auth.oidc.client_id=mcp-client",
-	)
-	for _, want := range []string{
-		"kind: SecretProviderClass",
-		"provider: \"gke\"",
-		"driver: \"secrets-store-gke.csi.k8s.io\"",
-		"path: \"oidc_client_secret\"",
-		"client_secret_file: \"/mnt/secrets/oidc_client_secret\"",
-		"web_token_file: \"/mnt/secrets/web_token\"",
-		"cookie_token_file: \"/mnt/secrets/cookie_token\"",
-		"mountPath: /mnt/secrets",
+	for _, provider := range []struct {
+		name           string
+		settings, want []string
+	}{
+		{"gcp", []string{"secret.gcp.secretManagerName=projects/test/secrets/mcp/versions/3"},
+			[]string{"kind: SecretProviderClass", "provider: gke", "driver: secrets-store-gke.csi.k8s.io", `path: "` + secretFile + `"`, "projects/test/secrets/mcp/versions/3"}},
+		{"aws", []string{"secret.aws.region=us-east-1", "secret.aws.secretManagerName=mcp"},
+			[]string{"kind: SecretProviderClass", "provider: aws", "driver: secrets-store.csi.k8s.io", `objectAlias: "` + secretFile + `"`, "us-east-1"}},
+		{"azure", []string{"secret.azure.vaultName=fixture-vault", "secret.azure.tenantId=fixture-tenant", "secret.azure.clientId=fixture-client"},
+			[]string{"kind: SecretProviderClass", "provider: azure", "clientID: \"fixture-client\"", `objectAlias: "` + secretFile + `"`}},
+		{"alicloud", []string{"secret.alicloud.kmsInstanceId=kst-fixture"},
+			[]string{"kind: SecretProviderClass", "provider: alibabacloud", `objectAlias: "` + secretFile + `"`, "kst-fixture.cryptoservice.kms.aliyuncs.com"}},
+		{"vault", []string{"secret.vault.role=mcp-test", "secret.vault.secretName=secret/data/mcp"},
+			[]string{"vault.hashicorp.com/agent-inject: \"true\"", "vault.hashicorp.com/secret-volume-path-env: /var/secret", "vault.hashicorp.com/agent-inject-file-env: " + secretFile, ".Data.data.env"}},
 	} {
-		if !strings.Contains(gcpOut, want) {
-			t.Errorf("gcp secret template missing %q", want)
+		out := helmTemplate(t, helm, chartDir, append([]string{"secret.provider=" + provider.name}, provider.settings...)...)
+		for _, want := range provider.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s credential template missing %q", provider.name, want)
+			}
+		}
+		if !strings.Contains(out, `- "/var/secret/`+secretFile+`"`) {
+			t.Errorf("%s uses a different application credential path", provider.name)
+		}
+		if provider.name == "vault" && (strings.Contains(out, "mountPath: /var/secret") || strings.Contains(out, "name: credentials")) {
+			t.Error("Vault Agent must own the credential mount")
 		}
 	}
-	if strings.Contains(gcpOut, "secretObjects:") || strings.Contains(gcpOut, "kind: Secret\n") {
-		t.Error("provider=gcp should mount files via CSI and not render/sync k8s Secrets")
-	}
+
+	t.Run("unsupported_providers", func(t *testing.T) {
+		for _, tc := range []struct{ settings, want string }{
+			{"secret.provider=unknown", "secret.provider must be one of"},
+			{"secret.provider=gcp,secret.gcp.providerName=unknown", "secret.gcp.providerName must be gke or gcp"},
+		} {
+			out, err := exec.Command(helm, "template", "test", chartDir, "--set", tc.settings).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), tc.want) {
+				t.Errorf("invalid provider settings rendered without expected error %q: %v\n%s", tc.want, err, out)
+			}
+		}
+	})
+
+	t.Run("bootstrap_values", func(t *testing.T) {
+		payload := filepath.Join(t.TempDir(), "credentials.env")
+		if err := os.WriteFile(payload, []byte("MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET=fixture-private-value\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, provider := range []struct {
+			name string
+			args []string
+		}{
+			{"gcp", []string{"--project", "test"}},
+			{"aws", []string{"--region", "us-east-1"}},
+			{"azure", []string{"--vault-name", "fixture-vault", "--resource-group", "fixture-rg", "--tenant-id", "fixture-tenant"}},
+			{"alicloud", []string{"--kms-instance-id", "kst-primary", "--region", "cn-hangzhou", "--replica-instance-id", "kst-replica", "--replica-region", "cn-shanghai"}},
+			{"vault", nil},
+		} {
+			args := []string{filepath.Join(chartDir, "bootstrap", "secret-setup.sh"), "--env-file", payload, provider.name, "--dry-run"}
+			out, err := exec.Command("bash", append(args, provider.args...)...).Output()
+			if err != nil || !strings.Contains(string(out), "provider: "+provider.name) || strings.Contains(string(out), "fixture-private-value") {
+				t.Fatalf("bootstrap %s did not produce a credential-free values override: %v", provider.name, err)
+			}
+		}
+	})
 
 	mgmtDisabledOut := helmTemplate(t, helm, chartDir,
 		"image.repository=example.com/mcp",
 		"image.tag=v1.0.0",
-		"config.mgmt.enabled=false",
+		"mcp_config.mgmt.enabled=false",
 	)
 	if strings.Contains(mgmtDisabledOut, "name: mgmt") || strings.Contains(mgmtDisabledOut, "path: /health") {
 		t.Error("mgmt disabled template should not render mgmt port or health probes")
@@ -772,6 +849,47 @@ func TestDeploy_HelmDefaultValues_LintsAndInstalls(t *testing.T) {
 	}
 }
 
+func TestConfig_HelmRuntimeDefaultsMatch(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not available")
+	}
+	project := genProject(t, "echoHeaders", "")
+	bin := buildServer(t, project)
+	configYAML, err := exec.Command(bin, "--print-default-config").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := helmTemplate(t, helm, filepath.Join(project, "deploy", "helm"))
+	decoder := yaml.NewDecoder(strings.NewReader(rendered))
+	for {
+		var document struct {
+			Kind string            `yaml:"kind"`
+			Data map[string]string `yaml:"data"`
+		}
+		if err := decoder.Decode(&document); err != nil {
+			t.Fatalf("read rendered ConfigMap: %v", err)
+		}
+		if document.Kind != "ConfigMap" {
+			continue
+		}
+		var runtime, chart mcpconfig.Config
+		if err := yaml.Unmarshal(configYAML, &runtime); err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal([]byte(document.Data["config.yaml"]), &chart); err != nil {
+			t.Fatal(err)
+		}
+		want, got := reflect.ValueOf(runtime), reflect.ValueOf(chart)
+		for i := range want.NumField() {
+			if !reflect.DeepEqual(got.Field(i).Interface(), want.Field(i).Interface()) {
+				t.Errorf("Helm and generated defaults differ for %s: got %#v, want %#v", want.Type().Field(i).Name, got.Field(i).Interface(), want.Field(i).Interface())
+			}
+		}
+		return
+	}
+}
+
 func helmTemplate(t *testing.T, helm, chartDir string, setValues ...string) string {
 	t.Helper()
 	args := []string{"template", filepath.Base(filepath.Dir(filepath.Dir(chartDir))), chartDir, "-n", "default"}
@@ -819,6 +937,9 @@ func deployRealInstall(t *testing.T, kubectl, helm, docker, projectDir string, w
 	if wait {
 		args = append(args, "--wait")
 	}
+	if !strings.Contains(strings.Join(helmSets, " "), "secret.provider=") {
+		bootstrapKubernetesSecret(t, chartDir, ns, "")
+	}
 	args = append(args, helmSets...)
 
 	cmd := exec.Command(helm, args...)
@@ -845,9 +966,8 @@ func TestDeploy_SecretGCP_HasSecretProviderClass(t *testing.T) {
 	projectDir := genProject(t, "echoHeaders", "")
 	ns, releaseName := deployRealInstall(t, kubectl, helm, docker, projectDir, false,
 		"--set", "secret.provider=gcp",
-		"--set", "secret.gcp.projectId=my-gcp-project",
-		"--set", "secret.gcp.secretId=mcp-secrets",
-		"--set", "config.upstream.default.endpoint=http://httpbin.org/anything",
+		"--set", "secret.gcp.secretManagerName=projects/my-gcp-project/secrets/mcp-secrets/versions/1",
+		"--set", "mcp_config.upstream.default.endpoint=http://httpbin.org/anything",
 	)
 
 	spcOut, err := kubectlCmd("get", "secretproviderclass", "-n", ns,
@@ -855,24 +975,17 @@ func TestDeploy_SecretGCP_HasSecretProviderClass(t *testing.T) {
 		"-o", "jsonpath={.items[0].metadata.name}",
 	).CombinedOutput()
 	if err != nil || len(strings.TrimSpace(string(spcOut))) == 0 {
-		t.Logf("SecretProviderClass may not be available (CSI driver not installed): %v", err)
-	} else {
-		t.Logf("SecretProviderClass created: %s", strings.TrimSpace(string(spcOut)))
+		t.Fatalf("SecretProviderClass was not created: %v\n%s", err, spcOut)
 	}
 	// Also verify NO static Secret was created
 	secOut, _ := kubectlCmd("get", "secret", "-n", ns,
 		"-l", fmt.Sprintf("app.kubernetes.io/instance=%s", releaseName),
 		"-o", "jsonpath={.items[*].metadata.name}",
 	).CombinedOutput()
-	if strings.Contains(string(secOut), fmt.Sprintf("%s-secret", releaseName)) {
+	if strings.TrimSpace(string(secOut)) != "" {
 		t.Error("expected NO static Secret when provider=gcp")
 	}
 }
-
-// TestDeploy_SecretDisabled_NoSecret is covered by TestDeploy_Infrastructure
-// (which includes secret.static.create=true). The default path (no secret)
-// is implicitly tested by TestDeploy_AuthRequired_401WithoutToken which
-// deploys without secret settings.
 
 func TestDeploy_IngressEnvoy_HasGatewayAndRoute(t *testing.T) {
 	kubectl, helm, docker := deployPrereqsOK(t)
@@ -891,7 +1004,7 @@ func TestDeploy_IngressEnvoy_HasGatewayAndRoute(t *testing.T) {
 	ns, releaseName := deployRealInstall(t, kubectl, helm, docker, projectDir, false,
 		"--set", "ingress.envoy.enabled=true",
 		"--set", "ingress.envoy.gatewayClassName=envoy-gateway",
-		"--set", "config.upstream.default.endpoint=http://httpbin.org/anything",
+		"--set", "mcp_config.upstream.default.endpoint=http://httpbin.org/anything",
 	)
 
 	gwOut, err := kubectlCmd("get", "gateway", "-n", ns,

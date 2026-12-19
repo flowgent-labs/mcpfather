@@ -37,8 +37,12 @@ func (g *Generator) GenerateDeploy() error {
 
 		content := strings.ReplaceAll(string(data), "__MCP_SERVER_NAME__", serverName)
 
-		outPath := filepath.Join(g.outputDir, path)
-		if err := os.WriteFile(outPath, []byte(content), 0644); err != nil {
+		outPath := filepath.Join(g.outputDir, strings.ReplaceAll(path, "__MCP_SERVER_NAME__", serverName))
+		mode := os.FileMode(0644)
+		if strings.HasSuffix(path, "/bootstrap/secret-setup.sh") {
+			mode = 0755
+		}
+		if err := os.WriteFile(outPath, []byte(content), mode); err != nil {
 			return fmt.Errorf("write %s: %w", outPath, err)
 		}
 		return nil

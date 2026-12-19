@@ -35,7 +35,7 @@ export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
 
 ```bash
 export MCP__SERVER__AUTH__OIDC__ENABLED=true
-export MCP__SERVER__AUTH__OIDC__ISSUER="https://keycloak.example.com/realms/master"
+export MCP__SERVER__AUTH__OIDC__DISCOVERY_URL="https://keycloak.example.com/realms/master/.well-known/openid-configuration"
 export MCP__SERVER__AUTH__OIDC__AUDIENCE="{{ .ServiceName }}"
 ./bin/{{ .ServiceName }} -v 10 --transport http --port 8080
 
@@ -111,7 +111,7 @@ Auth is split into two independent layers — neither shares credentials with th
 | Layer | Config YAML path | Env var prefix | Role |
 |---|---|---|---|
 | **Server** | `server.auth.oidc` | `MCP__SERVER__AUTH__OIDC__*` | Validates AI agent bearer tokens (inbound) |
-| **Upstream OIDC** | `upstream.default.auth.oidc` | `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__*` | Server's own OIDC client_credentials for upstream APIs |
+| **Upstream OIDC** | `upstream.<name>.auth.oidc` | `MCP__UPSTREAM__<NAME>__AUTH__OIDC__*` | OIDC credentials scoped to a backend |
 | **Upstream Static** | `upstream.default.auth.static` | `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__*` | Server's own static token/cookie for upstream APIs |
 
 **Server (inbound)** — validates bearer tokens presented by AI agents (MCP clients).
@@ -119,13 +119,13 @@ Only applies to `--transport http`; stdio has no network boundary. Standard OIDC
 bearer validation per RFC 9728 / MCP Authorization spec.
 
 **Upstream (outbound)** — credentials the MCP server uses to call upstream APIs.
-Token priority (first available wins):
 
-1. **OIDC** client_credentials grant (`upstream.default.auth.oidc.*`)
-2. **Static** web token (`upstream.default.auth.static.web_token`)
+1. **OIDC** requires a valid `client_credentials` access token before forwarding a request.
+2. **Static** uses `upstream.default.auth.static.web_token` or `web_token_file` for Bearer or Basic authentication, and `cookie_token` or `cookie_token_file` for Cookie authentication. An OIDC-enabled backend requires its OIDC token even when a static web token is configured.
+
+Set the backend's `auth.oidc.auth_method` to `client_secret_basic` (default) or `private_key_jwt`. For `private_key_jwt`, the server uses `client_private_key` first, including an environment-provided value. If it is empty, the server reads `client_private_key_file`. If both are missing, the request fails before forwarding. Register the RSA public key with the provider. The server signs with RS256 and uses `private_key_id` as `kid` when supplied. Helm uses the same backend layout under `mcp_config.upstream.<name>.auth.oidc`.
 
 The AI agent's inbound token is **never** forwarded upstream (MCP spec: Token Passthrough Prohibition).
-Cookie-based auth is also available via `upstream.default.auth.static.cookie_token`.
 
 ## Configuration
 
@@ -145,8 +145,7 @@ server:
   auth:
     oidc:
       enabled: false
-      issuer: ""            # e.g. https://idp.example.com/realms/myrealm
-      jwks_uri: ""          # optional override (auto-discovered from issuer if empty)
+      discovery_url: ""     # full OIDC discovery URL
       audience: ""          # expected JWT "aud" claim; also published as the RFC 9728 protected-resource identifier
       # When true, validated JWT claims (sub, email) are forwarded upstream
       # as X-MCP-Client-Token-Sub and X-MCP-Client-Token-Email headers.
@@ -165,7 +164,7 @@ server:
     # Download URLs are one-shot: after a successful GET from /_/tfs/download/{id},
     # the temporary file is immediately removed. Files that are never downloaded
     # are removed by the background clean job after this TTL.
-    clean-job-ttl-seconds: "5m"
+    clean_job_ttl_seconds: "5m"
 
 logging:
   level: 0
@@ -177,17 +176,15 @@ logging:
 # (see MCP Authorization spec: Token Passthrough Prohibition).
 upstream:
   default:
-    endpoint: ""               # upstream API base URL (e.g. https://api.example.com)
+    endpoint: https://api.example.com
     enable_mcp_session_forward: true
     auth:
       oidc:
         enabled: true
-        issuer: https://idp.example.com/realms/myrealm
+        discovery_url: https://idp.example.com/realms/myrealm/.well-known/openid-configuration
         client_id: my-client
-        client_secret: "${MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET}"
-        scopes: openid
-        # token_url: ""   # auto-discovered from issuer /.well-known
-
+        auth_method: client_secret_basic
+        # Supply client_secret via MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET.
       # Static credentials for legacy / simple APIs
       static:
         web_token: "${MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN}"   # or set cookie_token
@@ -470,11 +467,7 @@ Pull the pre-built image from GitHub Container Registry:
 docker pull ghcr.io/<YOUR_ORG>/{{ .ServiceName }}:latest
 ```
 
-First generate a default config, then mount it when running:
-
-```sh
-  docker run --rm ghcr.io/<YOUR_ORG>/{{ .ServiceName }}:latest --print-default-config > ~/.{{ .ServiceName }}/config.yaml
-```
+Use `--config` (`-c`) for the main YAML and `--env-file` (`-E`) for a `KEY=VALUE` file. Process environment overrides the env file, which overrides YAML. YAML values can use `${NAME}` or `${NAME:-default}`. For static web authentication, `web_token` takes precedence over `web_token_file`. If both are empty, the server logs a warning and forwards an empty Bearer credential.
 
 - **Static web token**
 
@@ -495,8 +488,9 @@ First generate a default config, then mount it when running:
     -p 8080:8080 -p 9991:9991 \
     -e MCP__UPSTREAM__DEFAULT__ENDPOINT="https://api.example.com" \
     -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__ENABLED=true \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__ISSUER="https://idp.example.com/realms/myrealm" \
+    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__DISCOVERY_URL="https://idp.example.com/realms/myrealm/.well-known/openid-configuration" \
     -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_ID="my-client" \
+    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__AUTH_METHOD=client_secret_basic \
     -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET="YOUR_CLIENT_SECRET" \
     -v ~/.{{ .ServiceName }}:/home/mcp/.{{ .ServiceName }} \
     ghcr.io/<YOUR_ORG>/{{ .ServiceName }}:latest \
@@ -525,11 +519,20 @@ export MCP_SERVER_ENDPOINT=http://localhost:18080/mcp
 ## Deployment — Kubernetes (Helm)
 
 
-First generate a default config, then mount it when running:
+Before deploying, fill `deploy/helm/bootstrap/{{ .ServiceName }}.env.example` and run the Secret setup script. Keep the filled file outside the project.
 
 ```sh
-  docker run --rm ghcr.io/<YOUR_ORG>/{{ .ServiceName }}:latest --print-default-config > ~/.{{ .ServiceName }}/config.yaml
+bash deploy/helm/bootstrap/secret-setup.sh --env-file /path/to/mcp.env kubernetes \
+  --namespace default | kubectl apply --server-side -f -
 ```
+
+For `gcp`, `aws`, `azure`, `alicloud`, or `vault`, save the subcommand's non-secret output to `credentials-values.yaml`. Pass it to Helm with `-f`, or from the generated project run:
+
+```sh
+make deploy HELM_NAMESPACE=default HELM_VALUES=values.prod.yaml HELM_SECRET_VALUES=credentials-values.yaml
+```
+
+`make deploy` builds the image locally and calls Helm. For a prebuilt image, call Helm directly. For Kubernetes, apply the native Secret manifest as shown above and omit `HELM_SECRET_VALUES`. Configure the provider driver and service-account access first. Azure uses a workload identity client ID. Alibaba Cloud replica options verify synchronization on preconfigured KMS instances. The chart passes the mounted `/var/secret/{{ .ServiceName }}.secret.env` to `--env-file`.
 
 - **Static web token**
 
@@ -537,9 +540,7 @@ First generate a default config, then mount it when running:
   helm upgrade -i {{ .ServiceName }} deploy/helm \
     --set image.repository=ghcr.io/<YOUR_ORG>/{{ .ServiceName }} \
     --set image.tag=latest \
-    --set secret.static.create=true \
-    --set secret.static.webToken="YOUR_WEB_TOKEN" \
-    --set config.upstream.default.endpoint="https://api.example.com"
+    --set mcp_config.upstream.default.endpoint="https://api.example.com"
   ```
 
 - **OIDC authentication**
@@ -548,13 +549,13 @@ First generate a default config, then mount it when running:
   helm upgrade -i {{ .ServiceName }} deploy/helm \
     --set image.repository=ghcr.io/<YOUR_ORG>/{{ .ServiceName }} \
     --set image.tag=latest \
-    --set secret.static.create=true \
-    --set secret.static.oidcClientSecret="YOUR_OIDC_CLIENT_SECRET" \
-    --set config.upstream.default.auth.oidc.enabled=true \
-    --set config.upstream.default.auth.oidc.issuer="https://idp.example.com" \
-    --set config.upstream.default.auth.oidc.client_id="my-client" \
-    --set config.upstream.default.endpoint="https://api.example.com"
+    --set mcp_config.upstream.default.auth.oidc.enabled=true \
+    --set mcp_config.upstream.default.auth.oidc.discovery_url="https://idp.example.com/.well-known/openid-configuration" \
+    --set mcp_config.upstream.default.auth.oidc.client_id="my-client" \
+    --set mcp_config.upstream.default.endpoint="https://api.example.com"
   ```
+
+For `private_key_jwt`, set the backend's `auth.oidc.auth_method` and put its private key in the bundle as a quoted PEM with `\n` escapes. `auth.oidc.client_private_key` may reference the corresponding credential variable. `auth.oidc.client_private_key_file` accepts a path to a mounted PEM.
 
 See `deploy/helm/values.yaml` for all configurable parameters.
 
@@ -613,6 +614,5 @@ Built with these excellent open-source projects:
 - [mcp-go](https://github.com/mark3labs/mcp-go) — Go SDK for the Model Context Protocol
 - [OpenTelemetry](https://opentelemetry.io/) — observability framework for metrics and tracing
 - [Prometheus](https://prometheus.io/) — metrics collection and alerting
-- [Viper](https://github.com/spf13/viper) — Go configuration management
 - [go-jq](https://github.com/itchyny/gojq) — Pure Go implementation of jq
 - [Keycloak](https://www.keycloak.org/) — Open Source Identity and Access Management

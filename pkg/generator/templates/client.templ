@@ -658,8 +658,8 @@ func ForwardRequest(ctx context.Context, upstreamBase string, method string, pat
 	// server layer, see resource_server.go) MUST NOT be forwarded as-is to
 	// upstream APIs it was never issued for. The server always uses its own
 	// backend credential instead.
-	if token := GetUpstreamToken(); token != "" {
-		req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+	if err := authorizeUpstreamRequest(req, "default"); err != nil {
+		return nil, err
 	}
 
 	// Attach upstream cookie from config (for session-based auth like JSESSIONID)
@@ -698,6 +698,20 @@ func ForwardRequest(ctx context.Context, upstreamBase string, method string, pat
 	InjectTraceContext(ctx, req.Header)
 
 	return doPooledUpstreamRequest(req)
+}
+
+func authorizeUpstreamRequest(req *http.Request, upstream string) error {
+	token, err := GetUpstreamToken(req.Context(), upstream)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		fmt.Fprintf(os.Stderr, "Warning: upstream %q static web token is empty\n", upstream)
+		req.Header.Set("Authorization", "Bearer ")
+		return nil
+	}
+	req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+	return nil
 }
 
 // FormatAuthorizationHeader normalizes a token for use in an HTTP Authorization header.
@@ -793,8 +807,8 @@ func (c *NamedUpstreamHTTPClient) Call(ctx context.Context, upstream, pool, retr
 		}
 	}
 
-	if token := GetNamedUpstreamToken(upstream); token != "" {
-		req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+	if err := authorizeUpstreamRequest(req, upstream); err != nil {
+		return nil, err
 	}
 	if cookie := GetNamedUpstreamCookie(upstream); cookie != "" {
 		req.Header.Set("Cookie", cookie)
@@ -1185,7 +1199,7 @@ func tfsCleanJobTTL() time.Duration {
 }
 
 // StartTFSCleanJob periodically removes completed temporary TFS files older
-// than server.tfs.clean-job-ttl-seconds. Files still ending in .inprogress are
+// than server.tfs.clean_job_ttl_seconds. Files still ending in .inprogress are
 // skipped so partially written transfers cannot be served or removed.
 func StartTFSCleanJob(ctx context.Context) {
 	go func() {
@@ -1348,8 +1362,8 @@ func ForwardBinaryUploadRequest(ctx context.Context, upstreamBase, method, path 
 			}
 		}
 	}
-	if token := GetUpstreamToken(); token != "" {
-		req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+	if err := authorizeUpstreamRequest(req, "default"); err != nil {
+		return nil, err
 	}
 
 	if cookie := GetUpstreamCookie(); cookie != "" {
@@ -1821,8 +1835,8 @@ func ForwardMultipartRequest(ctx context.Context, upstreamBase, method, path str
 			}
 		}
 	}
-	if token := GetUpstreamToken(); token != "" {
-		req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+	if err := authorizeUpstreamRequest(req, "default"); err != nil {
+		return nil, err
 	}
 	if cookie := GetUpstreamCookie(); cookie != "" {
 		req.Header.Set("Cookie", cookie)

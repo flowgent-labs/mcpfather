@@ -4,241 +4,223 @@ package mcputils
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
-// ---- OIDC token manager ----
+const discoveryPath = "/.well-known/openid-configuration"
 
-// oidcToken holds a cached OIDC access token with its expiry.
-type oidcToken struct {
-	AccessToken string
-	ExpiresAt   time.Time
-}
-
-// oidcManager handles OIDC client credentials flow with auto-refresh.
-type oidcManager struct {
-	cfg        UpstreamOIDCConfig
-	httpClient *http.Client
-	token      *oidcToken
-	mu         sync.Mutex
-	stopCh     chan struct{}
-	doneCh     chan struct{}
-}
-
-var (
-	oidcOnce     sync.Once
-	oidcInstance *oidcManager
-)
-
-// InitOIDC starts the OIDC token manager. Safe to call multiple times; only the
-// first call has effect. When OIDC is disabled in config, this is a no-op.
-func InitOIDC(cfg UpstreamOIDCConfig) {
-	oidcOnce.Do(func() {
-		if !cfg.Enabled {
-			return
-		}
-		om := &oidcManager{
-			cfg: cfg,
-			httpClient: &http.Client{
-				Timeout: 15 * time.Second,
-			},
-			stopCh: make(chan struct{}),
-			doneCh: make(chan struct{}),
-		}
-		if err := om.refresh(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: initial OIDC token fetch failed: %v\n", err)
-		}
-		oidcInstance = om
-		go om.refreshLoop()
-	})
-}
-
-// GetOIDCToken returns the current valid OIDC access token, refreshing if needed.
-// Returns empty string if OIDC is not configured or the token fetch failed.
-func GetOIDCToken() string {
-	if oidcInstance == nil {
-		return ""
-	}
-	return oidcInstance.getToken()
-}
-
-// ShutdownOIDC stops the background refresh loop. Call during server shutdown.
-func ShutdownOIDC() {
-	if oidcInstance == nil {
-		return
-	}
-	close(oidcInstance.stopCh)
-	<-oidcInstance.doneCh
-}
-
-func (m *oidcManager) getToken() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.token != nil && time.Now().Add(30*time.Second).Before(m.token.ExpiresAt) {
-		return m.token.AccessToken
-	}
-	// Synchronous refresh when token is expired or about to expire
-	if err := m.refreshLocked(context.Background()); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: OIDC token refresh failed: %v\n", err)
-	}
-	if m.token != nil {
-		return m.token.AccessToken
-	}
-	return ""
-}
-
-func (m *oidcManager) refresh(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.refreshLocked(ctx)
-}
-
-func (m *oidcManager) refreshLocked(ctx context.Context) error {
-	tokenURL, err := m.resolveTokenURL(ctx)
-	if err != nil {
-		return fmt.Errorf("resolve token endpoint: %w", err)
-	}
-
-	grantType := m.cfg.GrantType
-	if grantType == "" {
-		grantType = "client_credentials"
-	}
-	clientSecret, err := m.clientSecret()
-	if err != nil {
-		return err
-	}
-	data := url.Values{
-		"grant_type":    {grantType},
-		"client_id":     {m.cfg.ClientID},
-		"client_secret": {clientSecret},
-	}
-	if grantType == "password" {
-		data.Set("username", m.cfg.Username)
-		data.Set("password", m.cfg.Password)
-	}
-	if m.cfg.Scopes != "" {
-		data.Set("scope", m.cfg.Scopes)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("create token request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("token request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read token response: %w", err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("token endpoint returned %d: %s", resp.StatusCode, string(body))
-	}
-
-	var tr tokenResponse
-	if err := json.Unmarshal(body, &tr); err != nil {
-		return fmt.Errorf("parse token response: %w", err)
-	}
-	if tr.AccessToken == "" {
-		return fmt.Errorf("token response missing access_token")
-	}
-
-	expiresIn := tr.ExpiresIn
-	if expiresIn <= 0 {
-		expiresIn = 3600
-	}
-
-	m.token = &oidcToken{
-		AccessToken: tr.AccessToken,
-		ExpiresAt:   time.Now().Add(time.Duration(expiresIn) * time.Second),
-	}
-	return nil
-}
-
-func (m *oidcManager) clientSecret() (string, error) {
-	if m.cfg.ClientSecret != "" || m.cfg.ClientSecretFile == "" {
-		return m.cfg.ClientSecret, nil
-	}
-	secretBytes, err := os.ReadFile(m.cfg.ClientSecretFile)
-	if err != nil {
-		return "", fmt.Errorf("read OIDC client_secret_file: %w", err)
-	}
-	return strings.TrimSpace(string(secretBytes)), nil
-}
-
-func (m *oidcManager) resolveTokenURL(ctx context.Context) (string, error) {
-	if m.cfg.TokenURL != "" {
-		return m.cfg.TokenURL, nil
-	}
-	issuer := strings.TrimSuffix(m.cfg.Issuer, "/")
-	discoveryURL := issuer + "/.well-known/openid-configuration"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("create discovery request: %w", err)
-	}
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("discovery request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("discovery returned %d", resp.StatusCode)
-	}
-
-	var disc oidcDiscovery
-	if err := json.NewDecoder(resp.Body).Decode(&disc); err != nil {
-		return "", fmt.Errorf("parse discovery: %w", err)
-	}
-	if disc.TokenEndpoint == "" {
-		return "", fmt.Errorf("discovery missing token_endpoint")
-	}
-	return disc.TokenEndpoint, nil
-}
-
-func (m *oidcManager) refreshLoop() {
-	defer close(m.doneCh)
-
-	// Refresh at half the TTL, or every 30 minutes as a fallback
-	ticker := time.NewTicker(30 * time.Minute)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-m.stopCh:
-			return
-		case <-ticker.C:
-			if m.token == nil || time.Now().Add(5*time.Minute).After(m.token.ExpiresAt) {
-				if err := m.refresh(context.Background()); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: background OIDC refresh failed: %v\n", err)
-				}
-			}
-		}
-	}
-}
-
-type tokenResponse struct {
-	AccessToken string `json:"access_token"`
-	ExpiresIn   int    `json:"expires_in"`
-	TokenType   string `json:"token_type"`
+var oidcHTTPClient = &http.Client{
+	Timeout: 15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 }
 
 type oidcDiscovery struct {
+	Issuer        string `json:"issuer"`
 	TokenEndpoint string `json:"token_endpoint"`
+	JWKSURI       string `json:"jwks_uri"`
+}
+
+func validateOIDCURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("expected an absolute OIDC URL")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	// Local OIDC fixtures may use HTTP on loopback.
+	if u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("OIDC URL requires HTTPS")
+}
+
+func discoverOIDC(ctx context.Context, discoveryURL string) (oidcDiscovery, error) {
+	var doc oidcDiscovery
+	if err := validateOIDCURL(discoveryURL); err != nil {
+		return doc, fmt.Errorf("discovery_url: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
+	if err != nil {
+		return doc, err
+	}
+	if err := readOIDCResponse(req, &doc); err != nil {
+		return doc, err
+	}
+	if doc.Issuer == "" || strings.ContainsAny(doc.Issuer, "?#") || strings.TrimSuffix(doc.Issuer, "/")+discoveryPath != discoveryURL {
+		return doc, fmt.Errorf("discovery issuer does not match discovery_url")
+	}
+	return doc, nil
+}
+
+func readOIDCResponse(req *http.Request, result any) error {
+	resp, err := oidcHTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("OIDC endpoint returned HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(result)
+}
+
+type oidcManager struct {
+	cfg       UpstreamOIDCConfig
+	mu        sync.Mutex
+	discovery oidcDiscovery
+	token     string
+	expiresAt time.Time
+}
+
+var upstreamOIDC map[string]*oidcManager
+
+// InitOIDC creates a separate token cache for each configured upstream.
+func InitOIDC(upstreams map[string]UpstreamEntryConfig) {
+	upstreamOIDC = make(map[string]*oidcManager)
+	for name, upstream := range upstreams {
+		if upstream.Auth.OIDC.Enabled {
+			upstreamOIDC[name] = &oidcManager{cfg: upstream.Auth.OIDC}
+		}
+	}
+}
+
+func (m *oidcManager) accessToken(ctx context.Context) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if time.Now().Before(m.expiresAt) {
+		return m.token, nil
+	}
+	if m.discovery.TokenEndpoint == "" {
+		doc, err := discoverOIDC(ctx, m.cfg.DiscoveryURL)
+		if err != nil {
+			return "", fmt.Errorf("OIDC discovery: %w", err)
+		}
+		if err := validateOIDCURL(doc.TokenEndpoint); err != nil {
+			return "", fmt.Errorf("discovery token_endpoint: %w", err)
+		}
+		m.discovery = doc
+	}
+
+	form := url.Values{"grant_type": {"client_credentials"}}
+	if m.cfg.Scopes != "" {
+		form.Set("scope", m.cfg.Scopes)
+	}
+	basicSecret, err := m.setClientAuthentication(form)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.discovery.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if basicSecret != "" {
+		req.SetBasicAuth(url.QueryEscape(m.cfg.ClientID), url.QueryEscape(basicSecret))
+	}
+
+	var response struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		ExpiresIn   *int64 `json:"expires_in"`
+	}
+	requestedAt := time.Now()
+	if err := readOIDCResponse(req, &response); err != nil {
+		return "", fmt.Errorf("request upstream access token: %w", err)
+	}
+	if response.AccessToken == "" || strings.ContainsAny(response.AccessToken, " \t\r\n") || !strings.EqualFold(response.TokenType, "Bearer") {
+		return "", fmt.Errorf("token endpoint did not return a Bearer access token")
+	}
+	if response.ExpiresIn != nil {
+		ttl, err := time.ParseDuration(strconv.FormatInt(*response.ExpiresIn, 10) + "s")
+		expiresAt := requestedAt.Add(ttl)
+		if err != nil || !time.Now().Before(expiresAt) {
+			return "", fmt.Errorf("token endpoint returned an invalid or elapsed lifetime")
+		}
+		m.token = response.AccessToken
+		m.expiresAt = expiresAt.Add(-min(ttl/10, 30*time.Second))
+	}
+	return response.AccessToken, nil
+}
+
+func (m *oidcManager) setClientAuthentication(form url.Values) (string, error) {
+	if m.cfg.ClientID == "" {
+		return "", fmt.Errorf("OIDC client_id is required")
+	}
+	switch m.cfg.AuthMethod {
+	case "", "client_secret_basic":
+		secret := m.cfg.ClientSecret
+		if secret == "" && m.cfg.ClientSecretFile != "" {
+			data, err := os.ReadFile(m.cfg.ClientSecretFile)
+			if err != nil {
+				return "", fmt.Errorf("read OIDC client_secret_file: %w", err)
+			}
+			secret = strings.TrimSpace(string(data))
+		}
+		if secret == "" {
+			return "", fmt.Errorf("OIDC client secret is required")
+		}
+		return secret, nil
+	case "private_key_jwt":
+		assertion, err := m.clientAssertion()
+		if err != nil {
+			return "", err
+		}
+		form.Set("client_id", m.cfg.ClientID)
+		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+		form.Set("client_assertion", assertion)
+	default:
+		return "", fmt.Errorf("unsupported auth_method %q", m.cfg.AuthMethod)
+	}
+	return "", nil
+}
+
+func (m *oidcManager) clientAssertion() (string, error) {
+	pem := []byte(strings.TrimSpace(m.cfg.ClientPrivateKey))
+	if len(pem) == 0 {
+		if m.cfg.ClientPrivateKeyFile == "" {
+			return "", fmt.Errorf("missing OIDC private key: configure client_private_key or client_private_key_file")
+		}
+		var err error
+		pem, err = os.ReadFile(m.cfg.ClientPrivateKeyFile)
+		if err != nil {
+			return "", fmt.Errorf("read OIDC private key file: %w", err)
+		}
+	}
+	key, err := jwt.ParseRSAPrivateKeyFromPEM(pem)
+	if err != nil {
+		return "", fmt.Errorf("parse OIDC RSA private key: %w", err)
+	}
+	if key.N.BitLen() < 2048 {
+		return "", fmt.Errorf("OIDC RS256 requires an RSA key of at least 2048 bits")
+	}
+	now := time.Now()
+	assertion := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+		Issuer:    m.cfg.ClientID,
+		Subject:   m.cfg.ClientID,
+		Audience:  jwt.ClaimStrings{m.discovery.Issuer},
+		ID:        rand.Text(),
+		IssuedAt:  jwt.NewNumericDate(now),
+		ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute)),
+	})
+	assertion.Header["typ"] = "client-authentication+jwt"
+	if m.cfg.PrivateKeyID != "" {
+		assertion.Header["kid"] = m.cfg.PrivateKeyID
+	}
+	return assertion.SignedString(key)
 }
