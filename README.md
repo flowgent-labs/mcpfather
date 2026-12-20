@@ -434,6 +434,35 @@ File output provides `exit_code` and `artifact.local_path` under `output.workdir
 
 The [gcp_log_query example](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) uses `gcloud` on the relay. Set `YOUR_GCP_PROJECT` and a writable local `output.workdir` before using it.
 
+#### Upstream metadata on forwarded MCP calls
+
+When a native tool or an HTTP pipeline step sends a JSON-RPC 2.0 `tools/call` body, MCPFather sets `params._meta.upstream` to the selected upstream configuration key and retains the other metadata fields. Generated native tools use `default`. An HTTP step with `upstream: sonarqube` sends `"_meta":{"upstream":"sonarqube"}` inside `params`. The annotation is applied to the outbound body.
+
+```yaml
+upstream:
+  sonarqube:
+    endpoint: https://sonarqube-mcp.example.com
+virtual_tools:
+  - name: forward_sonarqube_call
+    input_schema:
+      type: object
+      required: [request]
+      properties:
+        request: {type: object, description: A JSON-RPC 2.0 tools/call request}
+    pipeline:
+      - id: sonar
+        kind: http
+        spec:
+          upstream: sonarqube
+          method: POST
+          path: /mcp
+          body: $input.request
+          parse: json
+      - id: done
+        kind: return
+        spec: {from: $sonar.body}
+```
+
 #### Kubernetes and Flink troubleshooting
 
 Add the example entries to `virtual_tools` in the generated server's `config.yaml`. The diagnostic pack covers workloads, current and previous Pod logs, events, Ingress, Service and EndpointSlice state, DNS, ConfigMap key inventories, Gateway API and Envoy routes, and Flink resources and operator logs. Requests can select `workloads` or `flink` where a namespace input is available. Update both the input enum and its jq check when adapting the allowed namespaces. Install `kubectl` and, for the Envoy route tool, `egctl` where the MCP server runs. [Diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/kubernetes-troubleshooting-example-config.yaml)

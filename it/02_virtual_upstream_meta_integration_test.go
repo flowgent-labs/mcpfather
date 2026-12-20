@@ -1,0 +1,120 @@
+package tests
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestE2E_MCP_ToolCallUpstreamMetadata(t *testing.T) {
+	const upstreamResponse = `{"jsonrpc":"2.0","id":"relay-42","result":{"content":[{"type":"text","text":"ok"}]}}`
+	mock := startMockUpstream(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, upstreamResponse)
+	})
+	defer mock.Close()
+
+	project := genProjectWithSpec(t, "testdata/mcp_upstream_spec.yaml", "", "")
+	cfg := fmt.Sprintf(`
+upstream:
+  default:
+    endpoint: %s
+  sonarqube:
+    endpoint: %s
+virtual_tools:
+  - name: forward_named_rpc
+    input_schema: {type: object}
+    pipeline:
+      - id: forward
+        kind: http
+        spec:
+          upstream: sonarqube
+          method: POST
+          path: /mcp
+          body: $input.request
+          parse: json
+      - id: done
+        kind: return
+        spec: {from: $forward.body}
+  - name: forward_native_rpc
+    input_schema: {type: object}
+    pipeline:
+      - id: forward
+        kind: call
+        spec:
+          tool: ForwardRequest
+          args: {body: $input.request}
+          parse: json
+      - id: done
+        kind: return
+        spec: {from: $forward}
+`, mock.server.URL, mock.server.URL)
+	cleanup, baseURL := startMultiUpstreamServer(t, project, t.TempDir(), cfg)
+	defer cleanup()
+
+	t.Run("generated unit tests", func(t *testing.T) {
+		cmd := exec.Command("go", "test", "-count=1", "./pkg/helpers", "-run", "^TestMarshalUpstreamJSON$")
+		cmd.Dir = project
+		cmd.Env = append(os.Environ(), testBuildEnv(t)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("generated client unit tests: %v\n%s", err, out)
+		}
+	})
+
+	const plain = `{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"}}}`
+	const existing = `{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"},"_meta":{"upstream":"spoofed","progressToken":"p1","trace":{"sampled":true}}}}`
+	const list = `{"jsonrpc":"2.0","id":"relay-42","method":"tools/list","params":{"_meta":{"upstream":"client"}}}`
+	const rest = `{"method":"tools/call","params":{"name":"ordinary REST payload"}}`
+	for _, tc := range []struct {
+		name       string
+		tool       string
+		requestKey string
+		body       string
+		want       string
+	}{
+		{"native_default", "ForwardRequest", "body", plain,
+			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"},"_meta":{"upstream":"default"}}}`},
+		{"virtual_call_uses_native_default", "forward_native_rpc", "request", existing,
+			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"},"_meta":{"upstream":"default","progressToken":"p1","trace":{"sampled":true}}}}`},
+		{"virtual_http_uses_named_backend", "forward_named_rpc", "request", existing,
+			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"},"_meta":{"upstream":"sonarqube","progressToken":"p1","trace":{"sampled":true}}}}`},
+		{"virtual_http_preserves_other_rpc", "forward_named_rpc", "request", list, list},
+		{"native_preserves_rest", "ForwardRequest", "body", rest, rest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callsBefore := mock.requestCount()
+			resp, _ := mcpHTTPCall(t, baseURL, "tools/call", map[string]any{
+				"name":      tc.tool,
+				"arguments": map[string]any{tc.requestKey: json.RawMessage(tc.body)},
+			})
+			defer resp.Body.Close()
+			clientBody, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result virtualToolRPCResponse
+			if err := json.Unmarshal(clientBody, &result); err != nil {
+				t.Fatalf("decode MCP response: %v\n%s", err, clientBody)
+			}
+			if resp.StatusCode != http.StatusOK || result.Error != nil || result.Result.IsError ||
+				len(result.Result.Content) != 1 || result.Result.Content[0].Type != "text" ||
+				strings.Contains(string(clientBody), `"_meta"`) {
+				t.Fatalf("unexpected MCP response: status=%d body=%s", resp.StatusCode, clientBody)
+			}
+			assertJSONEqual(t, []byte(upstreamResponse), result.Result.Content[0].Text)
+
+			mock.mu.Lock()
+			requests := append([]recordedRequest(nil), mock.requests[callsBefore:]...)
+			mock.mu.Unlock()
+			if len(requests) != 1 || requests[0].Method != http.MethodPost || requests[0].URL != "/mcp" {
+				t.Fatalf("unexpected upstream requests: %#v", requests)
+			}
+			assertJSONEqual(t, []byte(tc.want), string(requests[0].Body))
+		})
+	}
+}

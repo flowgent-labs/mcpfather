@@ -733,6 +733,33 @@ func TestNamedUpstreamHTTPClientCallReturnsCurrentResponse(t *testing.T) {
 	}
 }
 
+func TestMarshalUpstreamJSON(t *testing.T) {
+	const call = `{"id":9007199254740993,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"limit":10},"name":"issues"}}`
+	const merged = `{"id":9007199254740993,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"upstream":"sonarqube"},"arguments":{"limit":10},"name":"issues"}}`
+	const list = `{"jsonrpc":"2.0","id":"list","method":"tools/list","params":{"_meta":{"upstream":"client"}}}`
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"adds upstream", call, merged},
+		{"merges metadata", `{"id":"call","jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"trace":{"id":9},"upstream":"client","progressToken":0},"name":"issues","arguments":{}}}`,
+			`{"id":"call","jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"progressToken":0,"trace":{"id":9},"upstream":"sonarqube"},"arguments":{},"name":"issues"}}`},
+		{"handles null metadata", `{"jsonrpc":"2.0","method":"tools/call","params":{"_meta":null}}`,
+			`{"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"upstream":"sonarqube"}}}`},
+		{"preserves other RPC methods", list, list},
+		{"preserves REST JSON", `{"method":"tools/call","params":{"name":"issues"}}`, `{"method":"tools/call","params":{"name":"issues"}}`},
+		{"annotates each call in a batch", "[" + call + "," + list + "," + call + "]", "[" + merged + "," + list + "," + merged + "]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := marshalUpstreamJSON(json.RawMessage(tc.body), "sonarqube")
+			if err != nil || string(body) != tc.want {
+				t.Fatalf("request body = %s, %v, want %s", body, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestValueToString(t *testing.T) {
 	tests := []struct {
 		name  string
