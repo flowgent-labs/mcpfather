@@ -2,9 +2,9 @@
 
 ## 从这里接手
 
-- 仓库为 `flowgent-labs/mcpfather`。在主仓库的 `.agents/worktree/feat-virtual-tools-command/` 下继续工作。实际分支名是 `feat-virtual-tools-command`，跟踪同名远程分支。主目录另有用户自己的工作分支。
-- [PR #37](https://github.com/flowgent-labs/mcpfather/pull/37) 的 base 是 `main`。本次改动集中在这个 PR。用户明确要求当前工作只在 MCPFather 的 worktree 和分支完成。
-- 新会话先运行 `git status --short --branch`、`git log -8 --oneline` 和 `gh pr checks 37 --repo flowgent-labs/mcpfather`，以当前磁盘和 PR 的状态为准。
+- 仓库为 `flowgent-labs/mcpfather`。TFS 下载的后续改动在 MCPFather worktree 的 `feat-relay-tfs-download` 分支上继续，目标分支是 `main`。
+- [PR #37](https://github.com/flowgent-labs/mcpfather/pull/37) 已于 2026-12-20 14:51（北京时间）合并到 `main`，合并提交为 `2b88a5ba`。
+- 新会话先运行 `git status --short --branch`、`git log -8 --oneline` 和 `gh pr checks feat-relay-tfs-download --repo flowgent-labs/mcpfather`，以当前磁盘和后续 PR 的状态为准。
 - 保留用户已调整的诊断 YAML 文件名、工具前缀、namespace、凭据路径和禁用开关。涉及 Kubernetes 的额外部署验证使用现有 Colima default VM 的独立 namespace。
 
 ## 已解决
@@ -15,13 +15,13 @@
 - [x] `36aa060c` 给 GCP 和 Kubernetes 日志工具增加 workload 及时间参数，保留有用的默认值。
 - [x] `a10bc60c` 隔离 Kubernetes CLI 测试替身。CI 的子进程曾重新进入 `TestMain`，把 k3s 探测输出写进 ConfigMap 工具的 `stderr`。现在只有测试替身子进程显式启用本地模式，外层 CI 仍执行完整初始化。
 - [x] `a3ff86a2` 增加 `gcp_log_download`、可选 HTTP relay transport、使用 MCP 请求 ID 和环境时区的本地文件命名，以及使用本地 JSON-RPC Relay 替身的生成服务 E2E。
+- [x] PR #37 的构建、单元测试、集成测试和产物部署验证已通过。[GitHub Actions 运行记录](https://github.com/flowgent-labs/mcpfather/actions/runs/50587983373)
+- [x] 后续分支已实现 TFS 文件复制、保留 Relay 源文件和返回读取提示，并更新中文交接文档。
 
 ## 待解决
 
-截至 2026-12-20 13:57（北京时间），PR 的远程 head 为 `4e4861ff`。
-
-- [ ] **确认 PR 最新提交的完整 CI 结果**。构建和单元测试已通过，集成测试仍在运行，后续 dirty artifact 构建及部署验证也待确认。[GitHub Actions 运行记录](https://github.com/flowgent-labs/mcpfather/actions/runs/50587983373)
-- [ ] **完成 PR 审批**。GitHub 显示仍需审批，PR 处于打开状态。[PR #37](https://github.com/flowgent-labs/mcpfather/pull/37)
+- [ ] **确认后续 PR 最新提交的完整 CI 结果**。
+- [ ] **完成后续 PR 审批**。
 - [ ] **验证真实 GCP 日志下载**。已检阅的 `mcp-relay` 实现会拒绝 `gcloud logging read`。这项验证依赖支持该只读子命令的 Relay 版本，以及 MCPFather 可读取的共享产物路径。Relay 侧的改动在 MCPFather PR #37 范围之外。
 
 ## 配置和行为
