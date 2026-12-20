@@ -93,15 +93,14 @@ virtual_tools:
             workdir: /var/lib/mcpfather/artifacts
             path: 'gcp-logs/{{.request_id}}.json'
             max_bytes: 134217728
-      - &return_gcp_log_artifact
-        id: done
+      - id: done
         kind: return
         spec:
           from: $logs
           expr: '{exit_code, artifact}'
 
   - name: gcp_log_download
-    description: Download Cloud Logging entries through the command relay into the configured local directory.
+    description: Download Cloud Logging entries through the command relay and return the TFS download address.
     input_schema: *gcp_log_input
     pipeline:
       - *build_gcp_log_query
@@ -111,8 +110,10 @@ virtual_tools:
           <<: *read_gcp_logs
           output:
             mode: file
-            workdir: /var/lib/mcpfather/downloads/gcp-logs
             path: 'gcp-logs/{{.request_id}}.json'
             filename: '{{.mcp_request_id}}_{{.timestamp}}.json'
             max_bytes: 134217728
-      - *return_gcp_log_artifact
+      - id: done
+        kind: return
+        spec:
+          from: $logs.artifact.url

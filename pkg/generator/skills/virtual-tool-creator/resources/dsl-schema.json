@@ -60,15 +60,26 @@
       },
       "then": {
         "required": [
-          "path",
-          "workdir"
+          "path"
         ]
       },
       "type": "object"
     },
     "CommandSpec": {
       "additionalProperties": false,
-      "description": "Execute a fixed executable with an argument array. File output exposes artifact.local_path. JSON-RPC file output also binds the parsed content to stdout.",
+      "description": "Execute a fixed executable with an argument array. File output with a workdir exposes artifact.local_path. JSON-RPC file output also binds stdout when using a workdir, or exposes artifact.url when using the server's TFS.",
+      "if": {
+        "not": {
+          "properties": {
+            "mode": {
+              "const": "jsonrpc2"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        }
+      },
       "properties": {
         "args": {
           "items": {
@@ -127,6 +138,27 @@
       "required": [
         "command"
       ],
+      "then": {
+        "properties": {
+          "output": {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "file"
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            },
+            "then": {
+              "required": [
+                "workdir"
+              ]
+            }
+          }
+        }
+      },
       "type": "object"
     },
     "Config": {

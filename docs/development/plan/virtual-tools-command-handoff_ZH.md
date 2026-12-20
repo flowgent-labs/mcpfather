@@ -31,12 +31,13 @@
 - [Flink 生命周期示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml) 使用 `k8s_flink_`。apply/delete 默认禁用，并使用固定 manifest、namespace 和独立写凭据。
 - 出站原生工具使用 upstream 键 `default`，命名 HTTP 节点使用 `spec.upstream`。现有 REST 请求和 MCP 客户端响应沿用原格式。
 
-下载工具通过 `middleware.command_relay_endpoint` 连接 `mcp-relay-proxy`，仍可通过 `engine.RegisterCommandTransport` 提供其他 transport。示例默认 relay 地址是 `http://127.0.0.1:8080/`。部署时替换 `YOUR_GCP_PROJECT` 并配置可写的 `output.workdir`。
+下载工具通过 `middleware.command_relay_endpoint` 连接 `mcp-relay-proxy`，仍可通过 `engine.RegisterCommandTransport` 提供其他 transport。示例默认 relay 地址是 `http://127.0.0.1:8080/`。部署时替换 `YOUR_GCP_PROJECT` 并启用 `server.tfs.enabled`。
 
-`output.path` 是 relay 的相对产物路径，使用独立的 command 请求 ID。proxy 响应中的 `artifact.vm_path` 是迁移源。启用 `output.filename` 后，在 MCPFather 本地 `output.workdir` 下用该模板生成文件名。示例为 `{{.mcp_request_id}}_{{.timestamp}}.json`，如 `download-42_20261220T131415123+05:30.json`。偏移取自 MCPFather 进程当前时区，Windows 使用无冒号偏移。CLI 调用使用生成的 command 请求 ID。可能越过目录的 ID 字符串会编码成安全的文件名片段。目标文件已存在时迁移报错并保留原文件。
+`output.path` 是 relay 的相对产物路径，使用独立的 command 请求 ID。proxy 响应中的 `artifact.vm_path` 是迁移源。MCPFather 将文件迁入原有的 TFS 下载目录，响应只含文件地址。HTTP 下载沿用一次性 URL 和 TFS 清理配置。地址优先使用 `server.tfs.base_uri`，未配置时从入站 HTTP 请求推导，CLI 调用则返回本地文件 URI。下载文件名由 `output.filename` 指定，示例为 `{{.mcp_request_id}}_{{.timestamp}}.json`，如 `download-42_20261220T131415123+05:30.json`。偏移取自 MCPFather 进程当前时区，Windows 使用无冒号偏移。CLI 调用使用生成的 command 请求 ID。可能越过目录的 ID 字符串会编码成安全的文件名片段。
 
 ## 验证记录
 
+- TFS 迁移通过 `make test-ut` 和 116 项本地集成回归。下载 E2E 用 Relay 替身验证响应只含 TFS URL、文件落入 TFS、下载内容与源文件一致、时区文件名、源文件删除和第二次下载返回 404。
 - 下载实现提交前已通过 `make test-ut`、三份示例 YAML 的 schema 校验、定向下载 E2E 和 109 项虚拟工具集成回归。下载 E2E 启动生成后的 HTTP MCP 服务，核对实际入站 ID、`TZ=Asia/Kolkata` 对应的 `+05:30`、独立 relay 路径、数字型 `next_cursor`、本地文件内容和源文件删除。
 - CI 修复提交 `a10bc60c` 的[全量 GitHub Actions](https://github.com/flowgent-labs/mcpfather/actions/runs/50586823338) 已通过，包括 Integration tests 和 dirty artifact 构建及部署验证。
 - 新提交以 PR 最新 head 的实际 checks 为准。失败时可用 `gh run view <run-id> --repo flowgent-labs/mcpfather --log-failed` 读取对应版本的日志。

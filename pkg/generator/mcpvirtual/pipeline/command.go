@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"regexp"
@@ -119,13 +120,13 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 			return CommandSpec{}, 0, fmt.Errorf("invalid spec.env entry %q", name)
 		}
 	}
-	if err := spec.Output.normalize(); err != nil {
+	if err := spec.Output.normalize(spec.Mode == "jsonrpc2"); err != nil {
 		return CommandSpec{}, 0, err
 	}
 	return spec, timeout, nil
 }
 
-func (o *CommandOutput) normalize() error {
+func (o *CommandOutput) normalize(allowTFS bool) error {
 	switch o.Mode {
 	case "", "inline":
 		o.Mode = "inline"
@@ -133,8 +134,11 @@ func (o *CommandOutput) normalize() error {
 			return fmt.Errorf("spec.output.filename requires file output")
 		}
 	case "file":
-		if strings.TrimSpace(o.Workdir) == "" || strings.ContainsRune(o.Workdir, 0) {
+		if o.Workdir == "" && !allowTFS {
 			return fmt.Errorf("spec.output.workdir is required for file output")
+		}
+		if o.Workdir != "" && (strings.TrimSpace(o.Workdir) == "" || strings.ContainsRune(o.Workdir, 0)) {
+			return fmt.Errorf("spec.output.workdir must be a valid directory")
 		}
 		if _, err := o.RenderPath("request_id"); err != nil {
 			return err
@@ -206,6 +210,21 @@ func ExpandCommandTemplate(value string, resolve func(string) (string, error)) (
 // Implementations must honor ctx and can be called concurrently.
 type CommandTransport interface {
 	Send(ctx context.Context, req CommandRequest) (CommandResponse, error)
+}
+
+// CommandArtifactStore streams an artifact into the server's TFS. The discard
+// function rolls back a successful save if removing the relay source fails.
+type CommandArtifactStore func(ctx context.Context, name string, source io.Reader) (location string, discard func(), err error)
+
+type commandArtifactStoreKey struct{}
+
+func WithCommandArtifactStore(ctx context.Context, store CommandArtifactStore) context.Context {
+	return context.WithValue(ctx, commandArtifactStoreKey{}, store)
+}
+
+func CommandArtifactStoreFromContext(ctx context.Context) CommandArtifactStore {
+	store, _ := ctx.Value(commandArtifactStoreKey{}).(CommandArtifactStore)
+	return store
 }
 
 type CommandRequest struct {

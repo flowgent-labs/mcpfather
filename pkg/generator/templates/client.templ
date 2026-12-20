@@ -1106,13 +1106,30 @@ type BinaryDownloadInfo struct {
 	CreatedAt string `json:"createdAt"`
 
 	tfsPath  string
-	localURL string
+	filePath string
 }
 
 // SaveBinaryStream streams the response body directly to a file in the download
 // directory without buffering the entire content in memory.
 func SaveBinaryStream(resp *http.Response, defaultName string) (*BinaryDownloadInfo, error) {
 	fileName := DetermineFileName(resp, defaultName)
+	return saveTFSDownload(resp.Body, fileName, resp.Header.Get("Content-Type"), 0666)
+}
+
+// SaveCommandArtifact publishes the relay stream through the binary download data plane.
+func SaveCommandArtifact(ctx context.Context, name string, source io.Reader) (string, func(), error) {
+	info, err := saveTFSDownload(source, name, mime.TypeByExtension(filepath.Ext(name)), 0600)
+	if err != nil {
+		return "", nil, err
+	}
+	discard := func() {
+		_ = os.Remove(info.filePath)
+		tfsDownloadMeta.Delete(filepath.Base(info.filePath))
+	}
+	return resolveTFSDownloadURL(ctx, info.tfsPath, fileURI(info.filePath)), discard, nil
+}
+
+func saveTFSDownload(source io.Reader, fileName, contentType string, mode os.FileMode) (*BinaryDownloadInfo, error) {
 	downloadDir, err := resolveDownloadDir()
 	if err != nil {
 		return nil, err
@@ -1124,12 +1141,12 @@ func SaveBinaryStream(resp *http.Response, defaultName string) (*BinaryDownloadI
 	fileID := uuid.New().String()
 	filePath := filepath.Join(downloadDir, fileID)
 	inProgressPath := filePath + tfsInProgressSuffix
-	f, err := os.Create(inProgressPath)
+	f, err := os.OpenFile(inProgressPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create file %s: %w", inProgressPath, err)
 	}
 	hash := sha1.New()
-	written, err := io.Copy(f, io.TeeReader(resp.Body, hash))
+	written, err := io.Copy(f, io.TeeReader(source, hash))
 	closeErr := f.Close()
 	if err != nil {
 		os.Remove(inProgressPath)
@@ -1144,7 +1161,6 @@ func SaveBinaryStream(resp *http.Response, defaultName string) (*BinaryDownloadI
 		return nil, fmt.Errorf("failed to finalize file %s: %w", filePath, err)
 	}
 	tfsPath := "/_/tfs/download/" + fileID
-	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	} else if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && mediaType != "" {
@@ -1159,7 +1175,7 @@ func SaveBinaryStream(resp *http.Response, defaultName string) (*BinaryDownloadI
 		Size:      written,
 		CreatedAt: formatRFC3339Millis(createdAt),
 		tfsPath:   tfsPath,
-		localURL:  fileURI(filePath),
+		filePath:  filePath,
 	}, nil
 }
 
@@ -1168,7 +1184,7 @@ func binaryDownloadToolResult(ctx context.Context, info *BinaryDownloadInfo) (*m
 		return mcp.NewToolResultError("binary download result is empty"), nil
 	}
 	out := *info
-	out.URL = resolveTFSDownloadURL(ctx, info.tfsPath, info.localURL)
+	out.URL = resolveTFSDownloadURL(ctx, info.tfsPath, fileURI(info.filePath))
 	b, err := json.Marshal(out)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode binary download result: %w", err)
@@ -2001,7 +2017,8 @@ func contentDispositionAttachment(name string) string {
 		return "attachment"
 	}
 	safe := strings.NewReplacer("\\", "_", `"`, "_", "\r", "_", "\n", "_").Replace(filepath.Base(name))
-	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safe, url.PathEscape(safe))
+	encoded := strings.ReplaceAll(url.QueryEscape(safe), "+", "%20")
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safe, encoded)
 }
 
 func resolveTFSObjectPath(fileID string, dirs ...func() (string, error)) (string, error) {

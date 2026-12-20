@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"strings"
 	"time"
 
@@ -126,21 +127,28 @@ func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []str
 			return nil, newCommandError("output", exitCode, "", stderr.String(), err)
 		}
 		dest.keep = true
-		return commandArtifactResult(exitCode, dest.path, output.lineCount(), output.size, output.truncated, nil), nil
+		return commandArtifactResult(exitCode, "local_path", dest.path, output.lineCount(), output.size, output.truncated, nil), nil
 	}
 	return inlineCommandResult(exitCode, stdout.Bytes(), stderr.String(), spec.Parse, output.truncated), nil
 }
 
-func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, id, path, localName string) (any, error) {
+func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, id, relayPath, localName string) (any, error) {
 	if transport == nil {
 		return nil, newCommandError("transport", -1, "", "", errors.New("command transport is not registered"))
+	}
+	var store pipeline.CommandArtifactStore
+	if relayPath != "" && spec.Output.Workdir == "" {
+		store = pipeline.CommandArtifactStoreFromContext(ctx)
+		if store == nil {
+			return nil, newCommandError("output", -1, "", "", errors.New("file output without a workdir requires server.tfs.enabled"))
+		}
 	}
 	params := pipeline.CommandParams{
 		Shell: spec.Shell, Command: spec.Command, Args: args, Timeout: spec.Timeout, Parse: spec.Parse,
 		Env: maps.Clone(spec.Env), WorkingDir: spec.WorkingDir, Output: pipeline.CommandRequestOutput{Mode: spec.Output.Mode},
 	}
-	if path != "" {
-		params.Output.Path, params.Output.MaxBytes = path, spec.Output.MaxBytes
+	if relayPath != "" {
+		params.Output.Path, params.Output.MaxBytes = relayPath, spec.Output.MaxBytes
 	}
 	resp, err := transport.Send(ctx, pipeline.CommandRequest{
 		JSONRPC: "2.0", ID: id, Method: pipeline.CommandMethod, Params: params,
@@ -169,7 +177,7 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 			stdout = string(result.Stdout)
 		}
 	}
-	if path == "" {
+	if relayPath == "" {
 		return inlineCommandResult(result.ExitCode, []byte(limitCommandText(stdout)), stderr, spec.Parse,
 			result.Truncated || len(stdout) > pipeline.CommandInlineMaxBytes), nil
 	}
@@ -178,6 +186,13 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, errors.New("relay returned no artifact"))
 	}
 	artifact := result.Artifact
+	if store != nil {
+		location, size, err := moveCommandArtifactToTFS(ctx, artifact.VMPath, path.Base(localName), spec.Output.MaxBytes, store)
+		if err != nil {
+			return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, err)
+		}
+		return commandArtifactResult(result.ExitCode, "url", location, artifact.LineCount, size, artifact.Truncated, artifact.NextCursor), nil
+	}
 	localPath, err := moveCommandArtifact(ctx, artifact.VMPath, spec.Output, localName)
 	if err != nil {
 		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, err)
@@ -186,7 +201,7 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 	if err != nil {
 		return nil, newCommandError("output", result.ExitCode, "", stderr, err)
 	}
-	value := commandArtifactResult(result.ExitCode, localPath, artifact.LineCount, int64(len(data)), artifact.Truncated, artifact.NextCursor)
+	value := commandArtifactResult(result.ExitCode, "local_path", localPath, artifact.LineCount, int64(len(data)), artifact.Truncated, artifact.NextCursor)
 	value["stdout"] = parseCommandOutput(data, spec.Parse)
 	return value, nil
 }
@@ -210,9 +225,9 @@ func parseCommandOutput(data []byte, parse string) any {
 	return string(data)
 }
 
-func commandArtifactResult(exitCode int, path string, lines, size int64, truncated bool, cursor any) map[string]any {
+func commandArtifactResult(exitCode int, locationKey, location string, lines, size int64, truncated bool, cursor any) map[string]any {
 	artifact := map[string]any{
-		"local_path": path,
+		locationKey:  location,
 		"line_count": lines,
 		"size_bytes": size,
 		"truncated":  truncated,

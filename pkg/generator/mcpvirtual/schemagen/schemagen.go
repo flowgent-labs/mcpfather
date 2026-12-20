@@ -291,12 +291,13 @@ func buildKindSpec(specType reflect.Type, sk pipeline.StepKindDef, defs Schema, 
 		schema["required"] = strSliceToIface(sk.Required)
 	}
 	if sk.Name == "command" {
-		addCommandConstraints(props, defs, renames)
+		addCommandConstraints(schema, defs, renames)
 	}
 	return schema
 }
 
-func addCommandConstraints(props, defs Schema, renames map[string]string) {
+func addCommandConstraints(schema, defs Schema, renames map[string]string) {
+	props := schema["properties"].(Schema)
 	props["shell"] = Schema{"type": "string", "enum": []string{"bash", "powershell", "cmd"}, "default": "bash"}
 	props["mode"] = Schema{"type": "string", "enum": []string{"direct", "jsonrpc2"}, "default": "direct"}
 	props["parse"] = Schema{"type": "string", "enum": []string{"json", "text"}, "default": "text"}
@@ -313,7 +314,15 @@ func addCommandConstraints(props, defs Schema, renames map[string]string) {
 	fields["workdir"] = Schema{"type": "string", "minLength": 1}
 	fields["max_bytes"] = Schema{"type": "integer", "minimum": 1, "default": pipeline.CommandFileMaxBytes}
 	output["if"] = Schema{"required": []string{"mode"}, "properties": Schema{"mode": Schema{"const": "file"}}}
-	output["then"] = Schema{"required": []string{"path", "workdir"}}
+	output["then"] = Schema{"required": []string{"path"}}
+	schema["if"] = Schema{"not": Schema{
+		"required":   []string{"mode"},
+		"properties": Schema{"mode": Schema{"const": "jsonrpc2"}},
+	}}
+	schema["then"] = Schema{"properties": Schema{"output": Schema{
+		"if":   output["if"],
+		"then": Schema{"required": []string{"workdir"}},
+	}}}
 }
 
 func buildKindConditionals(kinds []string, renames map[string]string) []Schema {

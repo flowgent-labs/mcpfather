@@ -297,6 +297,9 @@ func buildVirtualHandler(entry pipeline.VirtualToolEntry) func(ctx context.Conte
 		if id := request.Header.Get(internalRequestIDHeader); id != "" {
 			ctx = pipeline.WithMCPRequestID(ctx, id)
 		}
+		if cfg := mcputils.GetConfig(); cfg != nil && cfg.Server.TFS.Enabled {
+			ctx = pipeline.WithCommandArtifactStore(ctx, mcputils.SaveCommandArtifact)
+		}
 		args := request.GetArguments()
 		if args == nil {
 			args = make(map[string]interface{})

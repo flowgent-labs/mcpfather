@@ -90,21 +90,11 @@ func (d *commandFile) cleanup() {
 }
 
 func moveCommandArtifact(ctx context.Context, source string, output pipeline.CommandOutput, path string) (string, error) {
-	if source == "" {
-		return "", errors.New("relay artifact.vm_path is required")
-	}
-	info, err := os.Lstat(source)
+	artifact, err := openRelayArtifact(ctx, source, output.MaxBytes)
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || info.Size() > output.MaxBytes {
-		return "", errors.New("relay artifact must be a regular file within max_bytes")
-	}
-	src, err := os.Open(source)
-	if err != nil {
-		return "", err
-	}
-	defer src.Close()
+	defer artifact.file.Close()
 
 	dest, err := openCommandFile(output.Workdir, path)
 	if err != nil {
@@ -112,42 +102,86 @@ func moveCommandArtifact(ctx context.Context, source string, output pipeline.Com
 	}
 	defer dest.cleanup()
 	// Copy then remove also supports artifacts on a different filesystem.
-	reader := &commandCopyReader{ctx: ctx, reader: src}
-	n, err := io.Copy(dest.file, io.LimitReader(reader, info.Size()))
-	if err != nil {
+	if _, err := io.Copy(dest.file, artifact); err != nil {
 		return "", err
-	}
-	var extra [1]byte
-	count, err := reader.Read(extra[:])
-	if err != nil && err != io.EOF {
-		return "", err
-	}
-	if n != info.Size() || count != 0 {
-		return "", errors.New("relay artifact changed during move")
 	}
 	if err := dest.file.Close(); err != nil {
 		return "", err
 	}
-	if err := src.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Remove(source); err != nil {
+	if err := artifact.remove(); err != nil {
 		return "", err
 	}
 	dest.keep = true
 	return dest.path, nil
 }
 
-type commandCopyReader struct {
-	ctx    context.Context
-	reader io.Reader
+func moveCommandArtifactToTFS(ctx context.Context, source, name string, maxBytes int64, store pipeline.CommandArtifactStore) (string, int64, error) {
+	artifact, err := openRelayArtifact(ctx, source, maxBytes)
+	if err != nil {
+		return "", 0, err
+	}
+	defer artifact.file.Close()
+
+	location, discard, err := store(ctx, name, artifact)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := artifact.remove(); err != nil {
+		discard()
+		return "", 0, err
+	}
+	return location, artifact.size, nil
 }
 
-func (r *commandCopyReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
+type relayArtifact struct {
+	ctx    context.Context
+	file   *os.File
+	size   int64
+	reader io.LimitedReader
+}
+
+func openRelayArtifact(ctx context.Context, source string, maxBytes int64) (*relayArtifact, error) {
+	if source == "" {
+		return nil, errors.New("relay artifact.vm_path is required")
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, errors.New("relay artifact must be a regular file within max_bytes")
+	}
+	file, err := os.Open(source)
+	if err != nil {
+		return nil, err
+	}
+	return &relayArtifact{ctx: ctx, file: file, size: info.Size(), reader: io.LimitedReader{R: file, N: info.Size()}}, nil
+}
+
+func (a *relayArtifact) Read(p []byte) (int, error) {
+	if err := a.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return r.reader.Read(p)
+	n, err := a.reader.Read(p)
+	if err != io.EOF {
+		return n, err
+	}
+	if a.reader.N != 0 {
+		return n, errors.New("relay artifact changed during move")
+	}
+	var extra [1]byte
+	count, err := a.file.Read(extra[:])
+	if count != 0 {
+		return n, errors.New("relay artifact changed during move")
+	}
+	return n, err
+}
+
+func (a *relayArtifact) remove() error {
+	if err := a.file.Close(); err != nil {
+		return err
+	}
+	return os.Remove(a.file.Name())
 }
 
 func readCommandArtifact(path string, maxBytes int64) ([]byte, error) {

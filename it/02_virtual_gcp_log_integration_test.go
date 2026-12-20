@@ -3,6 +3,8 @@ package tests
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,7 +152,6 @@ func checkGCPLogDefaultWindow(t *testing.T, filter string, before time.Time) {
 func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 	t.Setenv("TZ", "Asia/Kolkata")
 	const logs = `[{"textPayload":"relay download"}]`
-	workdir := filepath.Join(t.TempDir(), "downloads")
 	source := filepath.Join(t.TempDir(), "relay.json")
 	if err := os.WriteFile(source, []byte(logs), 0600); err != nil {
 		t.Fatal(err)
@@ -183,12 +184,10 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := strings.NewReplacer(
-		"http://127.0.0.1:8080/", relay.URL,
-		"/var/lib/mcpfather/downloads/gcp-logs", fmt.Sprintf("%q", workdir),
-	).Replace(string(data))
+	cfg := strings.Replace(string(data), "http://127.0.0.1:8080/", relay.URL, 1)
 
-	cleanup, baseURL := startMultiUpstreamServer(t, genProject(t, "", ""), t.TempDir(), cfg)
+	projectDir, homeDir := genProject(t, "", ""), t.TempDir()
+	cleanup, baseURL := startMultiUpstreamServer(t, projectDir, homeDir, cfg)
 	defer cleanup()
 
 	init, sessionID := mcpHTTPCall(t, baseURL, "ping", nil)
@@ -218,21 +217,45 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 		t.Fatalf("MCP download result: %#v", rpc)
 	}
 
-	result := mustJSON(t, rpc.Result.Content[0].Text)
-	artifact := result["artifact"].(map[string]any)
-	path := artifact["local_path"].(string)
+	downloadURL := rpc.Result.Content[0].Text
+	objectID, ok := strings.CutPrefix(downloadURL, baseURL+"/_/tfs/download/")
+	if !ok || !regexp.MustCompile(`^[a-f0-9-]{36}$`).MatchString(objectID) {
+		t.Fatalf("expected only a TFS download URL, got %q", downloadURL)
+	}
+	path := filepath.Join(homeDir, "."+filepath.Base(projectDir), "tfs", "download", objectID)
+	if data, err := os.ReadFile(path); err != nil || string(data) != logs {
+		t.Fatalf("TFS artifact bytes = %q, %v", data, err)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatalf("relay artifact should have been removed: %v", err)
+	}
+
+	download, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer download.Body.Close()
+	if data, err := io.ReadAll(download.Body); err != nil || download.StatusCode != http.StatusOK || string(data) != logs {
+		t.Fatalf("TFS GET status = %d, body = %q, err = %v", download.StatusCode, data, err)
+	}
+	if mediaType := download.Header.Get("Content-Type"); mediaType != "application/json" {
+		t.Fatalf("TFS GET Content-Type = %q", mediaType)
+	}
+	_, disposition, err := mime.ParseMediaType(download.Header.Get("Content-Disposition"))
 	offset := `\+05:30`
 	if runtime.GOOS == "windows" {
 		offset = `\+0530`
 	}
 	wantName := regexp.MustCompile(`^download-42_[0-9]{8}T[0-9]{9}` + offset + `\.json$`)
-	if filepath.Dir(path) != workdir || !wantName.MatchString(filepath.Base(path)) || artifact["next_cursor"] != float64(len(logs)) {
-		t.Fatalf("unexpected download artifact: %#v", artifact)
+	if err != nil || !wantName.MatchString(disposition["filename"]) {
+		t.Fatalf("unexpected download filename: %q, %v", disposition["filename"], err)
 	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != logs {
-		t.Fatalf("downloaded artifact bytes = %q, %v", data, err)
+	second, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(source); !os.IsNotExist(err) {
-		t.Fatalf("relay artifact should have been removed: %v", err)
+	second.Body.Close()
+	if second.StatusCode != http.StatusNotFound {
+		t.Fatalf("second TFS GET status = %d, want 404", second.StatusCode)
 	}
 }
