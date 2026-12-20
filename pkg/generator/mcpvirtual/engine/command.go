@@ -1,10 +1,22 @@
 package engine
 
 import (
+	"fmt"
 	"sync"
 
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
 )
+
+func (e *Executor) commandTransport(spec *pipeline.CommandSpec) (pipeline.CommandTransport, error) {
+	if spec == nil || spec.Upstream == "" {
+		return registeredCommandTransport(), nil
+	}
+	resolver, ok := e.httpClient.(pipeline.CommandTransportResolver)
+	if !ok {
+		return nil, fmt.Errorf("command upstream %q requires a named upstream client", spec.Upstream)
+	}
+	return resolver.CommandTransport(spec.Upstream)
+}
 
 var commandTransport struct {
 	sync.RWMutex

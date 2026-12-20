@@ -172,10 +172,19 @@ var (
 	sharedKeycloakOnce   sync.Once
 	sharedKeycloakIssuer string
 	sharedKeycloakOK     bool
+	sharedKeycloakBase   = "http://127.0.0.1:8080"
+	sharedKeycloakName   string
 
 	sharedMockOIDCMu   sync.Mutex
 	sharedMockOIDCCmds []*exec.Cmd
 )
+
+func removeSharedKeycloak() {
+	if sharedKeycloakName != "" {
+		_ = exec.Command("docker", "rm", "-f", sharedKeycloakName).Run()
+		sharedKeycloakName = ""
+	}
+}
 
 func ensureKeycloak(t *testing.T) (issuer string, cleanup func()) {
 	t.Helper()
@@ -195,35 +204,40 @@ func ensureKeycloak(t *testing.T) (issuer string, cleanup func()) {
 			return
 		}
 
-		for _, name := range []string{"mcpfather-keycloak", "keycloak"} {
-			exec.Command("/bin/docker", "stop", name).Run()
-			exec.Command("/bin/docker", "rm", name).Run()
-		}
-
 		keycloakDir := filepath.Join(repoRoot(t), "it", "docker", "keycloak")
 		importFile := filepath.Join(keycloakDir, "realm.json")
 
-		logProgress("[keycloak] starting Docker container mcpfather-keycloak (image: 26.7.0)...")
-		cmd := exec.Command("/bin/docker", "run", "-d", "--name", "mcpfather-keycloak",
-			"--network", "host",
-			"--hostname", "127.0.0.1",
+		port := unusedTCPPort(t)
+		name := fmt.Sprintf("mcpfather-keycloak-%d", os.Getpid())
+		image := os.Getenv("MCPFATHER_TEST_KEYCLOAK_IMAGE")
+		if image == "" {
+			image = "registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0"
+		}
+		sharedKeycloakBase = fmt.Sprintf("http://127.0.0.1:%d", port)
+		logProgress("[keycloak] starting Docker fixture %s (%s)...", name, image)
+		cmd := exec.Command("docker", "run", "-d", "--name", name,
+			"-p", fmt.Sprintf("127.0.0.1:%d:8080", port),
 			"--cpus", "1",
 			"--memory", "1536m",
 			"-e", "KC_BOOTSTRAP_ADMIN_USERNAME=admin",
 			"-e", "KC_BOOTSTRAP_ADMIN_PASSWORD=admin",
 			"-e", "JAVA_OPTS_APPEND=-Xms128m -Xmx768m -XX:MaxMetaspaceSize=256m -XX:ActiveProcessorCount=1",
-			"registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0",
-			"start-dev", "--hostname=127.0.0.1", "--hostname-strict=false",
+			image,
+			"start-dev", "--hostname="+sharedKeycloakBase,
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Logf("docker run keycloak failed: %v\n%s", err, out)
 			return
 		}
+		sharedKeycloakName = name
 
-		issuer := "http://127.0.0.1:8080/realms/master"
-		if !waitForURL(t, issuer+"/.well-known/openid-configuration", 90) {
-			t.Logf("Keycloak did not become ready within 90s; falling back to mock OIDC provider")
-			_ = exec.Command("/bin/docker", "rm", "-f", "mcpfather-keycloak").Run()
+		issuer := sharedKeycloakBase + "/realms/master"
+		if !waitForURL(t, issuer+"/.well-known/openid-configuration", 180) {
+			t.Logf("Keycloak did not become ready within 180s; falling back to mock OIDC provider")
+			if logs, err := exec.Command("docker", "logs", "--tail", "15", name).CombinedOutput(); err == nil {
+				t.Logf("Keycloak startup log:\n%s", logs)
+			}
+			removeSharedKeycloak()
 			mockIssuer, ok := startSharedMockOIDCProvider(t)
 			if ok {
 				sharedKeycloakIssuer = mockIssuer
@@ -362,7 +376,7 @@ func waitForURL(t *testing.T, u string, maxSec int) bool {
 
 func keycloakAdminToken(t *testing.T) string {
 	t.Helper()
-	resp, err := http.PostForm("http://127.0.0.1:8080/realms/master/protocol/openid-connect/token",
+	resp, err := http.PostForm(sharedKeycloakBase+"/realms/master/protocol/openid-connect/token",
 		url.Values{
 			"grant_type": {"password"},
 			"client_id":  {"admin-cli"},
@@ -394,7 +408,7 @@ func setupKeycloakTestRealm(t *testing.T, adminToken, importFile string) {
 		if _, err := os.Stat(importFile); err == nil {
 			realmJSON, err := os.ReadFile(importFile)
 			if err == nil {
-				req, _ := http.NewRequest("POST", "http://127.0.0.1:8080/admin/realms", bytes.NewReader(realmJSON))
+				req, _ := http.NewRequest("POST", sharedKeycloakBase+"/admin/realms", bytes.NewReader(realmJSON))
 				authHdr(req)
 				resp, err := http.DefaultClient.Do(req)
 				if err == nil {
@@ -409,7 +423,7 @@ func setupKeycloakTestRealm(t *testing.T, adminToken, importFile string) {
 	}
 
 	doJSON := func(method, urlPath string, body []byte) int {
-		req, _ := http.NewRequest(method, "http://127.0.0.1:8080/"+urlPath, bytes.NewReader(body))
+		req, _ := http.NewRequest(method, sharedKeycloakBase+"/"+urlPath, bytes.NewReader(body))
 		authHdr(req)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -432,7 +446,7 @@ func setupKeycloakTestRealm(t *testing.T, adminToken, importFile string) {
 			"oauth2.device.authorization.grant.enabled": "true"
 		}
 	}`
-	req, _ := http.NewRequest("GET", "http://127.0.0.1:8080/admin/realms/master/clients?clientId=mcpfather-client", nil)
+	req, _ := http.NewRequest("GET", sharedKeycloakBase+"/admin/realms/master/clients?clientId=mcpfather-client", nil)
 	authHdr(req)
 	resp, err := http.DefaultClient.Do(req)
 	if err == nil {
@@ -454,7 +468,7 @@ func setupKeycloakTestRealm(t *testing.T, adminToken, importFile string) {
 		"emailVerified": true,
 		"credentials": [{"type": "password", "value": "testpass", "temporary": false}]
 	}`
-	req, _ = http.NewRequest("GET", "http://127.0.0.1:8080/admin/realms/master/users?username=testuser", nil)
+	req, _ = http.NewRequest("GET", sharedKeycloakBase+"/admin/realms/master/users?username=testuser", nil)
 	authHdr(req)
 	resp, err = http.DefaultClient.Do(req)
 	if err == nil {
@@ -469,7 +483,7 @@ func setupKeycloakTestRealm(t *testing.T, adminToken, importFile string) {
 	}
 
 	// Add audience mapper so tokens include "mcpfather" in aud
-	req, _ = http.NewRequest("GET", "http://127.0.0.1:8080/admin/realms/master/clients?clientId=mcpfather-client", nil)
+	req, _ = http.NewRequest("GET", sharedKeycloakBase+"/admin/realms/master/clients?clientId=mcpfather-client", nil)
 	authHdr(req)
 	resp, err = http.DefaultClient.Do(req)
 	if err == nil {
@@ -479,7 +493,7 @@ func setupKeycloakTestRealm(t *testing.T, adminToken, importFile string) {
 		if len(clients) > 0 {
 			clientUUID := clients[0].ID
 			req, _ = http.NewRequest("GET",
-				"http://127.0.0.1:8080/admin/realms/master/clients/"+clientUUID+"/protocol-mappers/models", nil)
+				sharedKeycloakBase+"/admin/realms/master/clients/"+clientUUID+"/protocol-mappers/models", nil)
 			authHdr(req)
 			resp, err = http.DefaultClient.Do(req)
 			if err == nil {
@@ -639,7 +653,7 @@ func (j *cookieJar) doPostForm(u string, data url.Values) (*http.Response, error
 
 func keycloakApproveDeviceCode(t *testing.T, issuer, userCode string) {
 	t.Helper()
-	base := "http://127.0.0.1:8080"
+	base := strings.TrimSuffix(issuer, "/realms/master")
 
 	j := newCookieJar()
 

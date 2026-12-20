@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"regexp"
@@ -14,21 +15,26 @@ import (
 )
 
 const (
-	CommandMethod               = "vtools/cmd/exec"
-	CommandInlineMaxBytes       = 1 << 20
-	CommandFileMaxBytes   int64 = 128 << 20
+	CommandMethod                = "vtools/cmd/exec"
+	CommandInlineMaxBytes        = 1 << 20
+	CommandFileMaxBytes    int64 = 128 << 20
+	CommandUpstreamPattern       = `^[A-Za-z0-9_-]+$`
 )
+
+var commandUpstreamName = regexp.MustCompile(CommandUpstreamPattern)
 
 // CommandSpec is the YAML spec for a command step.
 type CommandSpec struct {
 	Shell      string            `yaml:"shell,omitempty"`
 	Mode       string            `yaml:"mode,omitempty"`
+	Upstream   string            `yaml:"upstream,omitempty"`
 	Command    string            `yaml:"command" schema:"required"`
 	Args       []string          `yaml:"args,omitempty"`
 	Timeout    string            `yaml:"timeout,omitempty"`
 	Parse      string            `yaml:"parse,omitempty"`
 	Env        map[string]string `yaml:"env,omitempty"`
 	WorkingDir string            `yaml:"working_dir,omitempty"`
+	OutputMode string            `yaml:"output_mode,omitempty"`
 	Output     CommandOutput     `yaml:"output,omitempty"`
 }
 
@@ -95,6 +101,14 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 	default:
 		return CommandSpec{}, 0, fmt.Errorf("invalid spec.mode %q", spec.Mode)
 	}
+	if spec.Upstream != "" {
+		if spec.Mode != "jsonrpc2" {
+			return CommandSpec{}, 0, fmt.Errorf("spec.upstream requires jsonrpc2 mode")
+		}
+		if !commandUpstreamName.MatchString(spec.Upstream) {
+			return CommandSpec{}, 0, fmt.Errorf("spec.upstream must be a fixed upstream name")
+		}
+	}
 	switch spec.Parse {
 	case "":
 		spec.Parse = "text"
@@ -119,13 +133,29 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 			return CommandSpec{}, 0, fmt.Errorf("invalid spec.env entry %q", name)
 		}
 	}
-	if err := spec.Output.normalize(); err != nil {
+	if spec.OutputMode != "" {
+		if spec.Output != (CommandOutput{}) {
+			return CommandSpec{}, 0, fmt.Errorf("spec.output_mode cannot be combined with spec.output")
+		}
+		switch spec.OutputMode {
+		case "inline":
+		case "file":
+			if spec.Mode != "jsonrpc2" {
+				return CommandSpec{}, 0, fmt.Errorf("spec.output_mode=file requires jsonrpc2 mode")
+			}
+		default:
+			return CommandSpec{}, 0, fmt.Errorf("invalid spec.output_mode %q", spec.OutputMode)
+		}
+		spec.Output.Mode = spec.OutputMode
+		spec.OutputMode = ""
+	}
+	if err := spec.Output.normalize(spec.Mode == "jsonrpc2"); err != nil {
 		return CommandSpec{}, 0, err
 	}
 	return spec, timeout, nil
 }
 
-func (o *CommandOutput) normalize() error {
+func (o *CommandOutput) normalize(allowTFS bool) error {
 	switch o.Mode {
 	case "", "inline":
 		o.Mode = "inline"
@@ -133,11 +163,16 @@ func (o *CommandOutput) normalize() error {
 			return fmt.Errorf("spec.output.filename requires file output")
 		}
 	case "file":
-		if strings.TrimSpace(o.Workdir) == "" || strings.ContainsRune(o.Workdir, 0) {
+		if o.Workdir == "" && !allowTFS {
 			return fmt.Errorf("spec.output.workdir is required for file output")
 		}
-		if _, err := o.RenderPath("request_id"); err != nil {
-			return err
+		if o.Workdir != "" && (strings.TrimSpace(o.Workdir) == "" || strings.ContainsRune(o.Workdir, 0)) {
+			return fmt.Errorf("spec.output.workdir must be a valid directory")
+		}
+		if o.Path != "" || o.Workdir != "" {
+			if _, err := o.RenderPath("request_id"); err != nil {
+				return err
+			}
 		}
 		if o.Filename != "" {
 			if _, err := o.RenderFilename(context.Background(), "request_id", time.Unix(0, 0)); err != nil {
@@ -147,7 +182,7 @@ func (o *CommandOutput) normalize() error {
 		if o.MaxBytes < 0 {
 			return fmt.Errorf("spec.output.max_bytes must be positive")
 		}
-		if o.MaxBytes == 0 {
+		if o.MaxBytes == 0 && o.Path != "" {
 			o.MaxBytes = CommandFileMaxBytes
 		}
 	default:
@@ -206,6 +241,25 @@ func ExpandCommandTemplate(value string, resolve func(string) (string, error)) (
 // Implementations must honor ctx and can be called concurrently.
 type CommandTransport interface {
 	Send(ctx context.Context, req CommandRequest) (CommandResponse, error)
+}
+
+// CommandTransportResolver resolves a command relay from named upstream configuration.
+type CommandTransportResolver interface {
+	CommandTransport(upstream string) (CommandTransport, error)
+}
+
+// CommandArtifactStore copies an artifact into the server's TFS and returns its address.
+type CommandArtifactStore func(ctx context.Context, name string, source io.Reader) (string, error)
+
+type commandArtifactStoreKey struct{}
+
+func WithCommandArtifactStore(ctx context.Context, store CommandArtifactStore) context.Context {
+	return context.WithValue(ctx, commandArtifactStoreKey{}, store)
+}
+
+func CommandArtifactStoreFromContext(ctx context.Context) CommandArtifactStore {
+	store, _ := ctx.Value(commandArtifactStoreKey{}).(CommandArtifactStore)
+	return store
 }
 
 type CommandRequest struct {

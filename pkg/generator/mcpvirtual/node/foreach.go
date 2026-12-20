@@ -81,7 +81,10 @@ func runForeachOrdered(ctx context.Context, list []interface{}, itemName string,
 	var firstErr error
 
 	for i, item := range list {
-		if firstErr != nil {
+		mu.Lock()
+		failed := firstErr != nil
+		mu.Unlock()
+		if failed {
 			break
 		}
 		wg.Add(1)
@@ -135,7 +138,10 @@ func runForeachUnordered(ctx context.Context, list []interface{}, itemName strin
 	var firstErr error
 
 	for i, item := range list {
-		if firstErr != nil {
+		mu.Lock()
+		failed := firstErr != nil
+		mu.Unlock()
+		if failed {
 			break
 		}
 		wg.Add(1)

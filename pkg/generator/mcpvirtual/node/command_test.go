@@ -96,7 +96,7 @@ func TestCommandDirectFile(t *testing.T) {
 	if err != nil || string(data) != "one\ntwo" {
 		t.Fatalf("file = %q, %v", data, err)
 	}
-	want := commandArtifactResult(0, path, 2, 7, true, "")
+	want := commandArtifactResult(0, "local_path", path, 2, 7, true, "")
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("got %#v, want %#v", result, want)
 	}
@@ -158,7 +158,7 @@ func TestCommandJSONRPCFileMove(t *testing.T) {
 		}}, nil
 	})
 	result, err := executeCommand(t, spec, nil, transport)
-	want := commandArtifactResult(0, localPath, 1, int64(len(body)), true, "cursor")
+	want := commandArtifactResult(0, "local_path", localPath, 1, int64(len(body)), true, "cursor")
 	want["stdout"] = map[string]any{"total": float64(42)}
 	if err != nil || !reflect.DeepEqual(result, want) {
 		t.Fatalf("got %#v, %v, want %#v", result, err, want)
@@ -169,6 +169,17 @@ func TestCommandJSONRPCFileMove(t *testing.T) {
 	if data, err := os.ReadFile(localPath); err != nil || string(data) != body {
 		t.Fatalf("local file = %q, %v", data, err)
 	}
+}
+
+func TestCommandJSONRPCFileRequiresTFS(t *testing.T) {
+	spec := pipeline.CommandSpec{Mode: "jsonrpc2", Command: "sample",
+		OutputMode: "file"}
+	transport := testCommandTransport(func(context.Context, pipeline.CommandRequest) (pipeline.CommandResponse, error) {
+		t.Fatal("command reached the relay with no artifact store")
+		return pipeline.CommandResponse{}, nil
+	})
+	_, err := executeCommand(t, spec, nil, transport)
+	assertCommandError(t, err, "output", -1)
 }
 
 func TestCommandJSONRPCFileMoveFails(t *testing.T) {

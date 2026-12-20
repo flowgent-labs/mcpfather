@@ -22,6 +22,13 @@
     },
     "CommandOutput": {
       "additionalProperties": false,
+      "else": {
+        "not": {
+          "required": [
+            "filename"
+          ]
+        }
+      },
       "if": {
         "properties": {
           "mode": {
@@ -59,16 +66,40 @@
         }
       },
       "then": {
-        "required": [
-          "path",
-          "workdir"
-        ]
+        "if": {
+          "required": [
+            "workdir"
+          ]
+        },
+        "then": {
+          "required": [
+            "path"
+          ]
+        }
       },
       "type": "object"
     },
     "CommandSpec": {
       "additionalProperties": false,
-      "description": "Execute a fixed executable with an argument array. File output exposes artifact.local_path. JSON-RPC file output also binds the parsed content to stdout.",
+      "description": "Execute a fixed executable with an argument array. JSON-RPC mode can select a named relay with upstream and publish files to TFS with output_mode: file. Existing file output with a workdir exposes artifact.local_path.",
+      "if": {
+        "not": {
+          "properties": {
+            "mode": {
+              "const": "jsonrpc2"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        }
+      },
+      "not": {
+        "required": [
+          "output_mode",
+          "output"
+        ]
+      },
       "properties": {
         "args": {
           "items": {
@@ -98,6 +129,13 @@
         "output": {
           "$ref": "#/$defs/CommandOutput"
         },
+        "output_mode": {
+          "enum": [
+            "inline",
+            "file"
+          ],
+          "type": "string"
+        },
         "parse": {
           "default": "text",
           "enum": [
@@ -120,6 +158,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "upstream": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "working_dir": {
           "type": "string"
         }
@@ -127,6 +169,46 @@
       "required": [
         "command"
       ],
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "upstream"
+              ]
+            },
+            {
+              "properties": {
+                "output_mode": {
+                  "const": "file"
+                }
+              },
+              "required": [
+                "output_mode"
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "output": {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "file"
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            },
+            "then": {
+              "required": [
+                "workdir"
+              ]
+            }
+          }
+        }
+      },
       "type": "object"
     },
     "Config": {
@@ -375,9 +457,6 @@
     "MiddlewareConfig": {
       "additionalProperties": false,
       "properties": {
-        "command_relay_endpoint": {
-          "type": "string"
-        },
         "http_client_pool": {
           "additionalProperties": {
             "$ref": "#/$defs/HTTPClientPoolConfig"

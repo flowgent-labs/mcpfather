@@ -57,7 +57,11 @@ func (e *Executor) ExecuteStep(ctx context.Context, step *pipeline.StepConfig, r
 		}
 		return node.HTTPNode(ctx, step, rctx, e.httpClient)
 	case "command":
-		return node.CommandNode(ctx, step, rctx, registeredCommandTransport())
+		transport, err := e.commandTransport(step.Spec.Command)
+		if err != nil {
+			return nil, err
+		}
+		return node.CommandNode(ctx, step, rctx, transport)
 	case "jq":
 		return node.JQNode(step, rctx)
 	case "foreach":

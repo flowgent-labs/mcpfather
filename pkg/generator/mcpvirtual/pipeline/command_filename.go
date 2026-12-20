@@ -20,6 +20,38 @@ func WithMCPRequestID(ctx context.Context, id string) context.Context {
 
 var plainMCPRequestID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
+func artifactNameComponent(value string) string {
+	if plainMCPRequestID.MatchString(value) {
+		return value
+	}
+	return "~" + base64.RawURLEncoding.EncodeToString([]byte(value))
+}
+
+// TFSFilename names a stored artifact using its MCP request ID.
+func TFSFilename(ctx context.Context, fallbackID, ext string, at time.Time) string {
+	id, _ := ctx.Value(mcpRequestIDKey{}).(string)
+	if id == "" {
+		id = fallbackID
+	}
+	id = artifactNameComponent(id)
+	timestamp := strings.Replace(at.Format("20060102T150405.000000000-0700"), ".", "", 1)
+	budget := 230 - len(timestamp) - len("_")
+	if len(ext) > budget-1 {
+		ext = ""
+	}
+	budget -= len(ext)
+	return id[:min(len(id), budget)] + "_" + timestamp + ext
+}
+
+func TFSToolDirectory(name string) string {
+	component := artifactNameComponent(name)
+	component = component[:min(len(component), 80)]
+	if !filepath.IsLocal(component) || strings.HasSuffix(component, ".") {
+		component = "~" + base64.RawURLEncoding.EncodeToString([]byte(name))
+	}
+	return component[:min(len(component), 80)]
+}
+
 // RenderFilename names the local artifact independently of the relay's path.
 func (o CommandOutput) RenderFilename(ctx context.Context, fallbackID string, at time.Time) (string, error) {
 	name, err := ExpandCommandTemplate(o.Filename, func(variable string) (string, error) {
@@ -29,10 +61,7 @@ func (o CommandOutput) RenderFilename(ctx context.Context, fallbackID string, at
 			if id == "" {
 				id = fallbackID
 			}
-			if plainMCPRequestID.MatchString(id) {
-				return id, nil
-			}
-			return "~" + base64.RawURLEncoding.EncodeToString([]byte(id)), nil
+			return artifactNameComponent(id), nil
 		case "timestamp":
 			layout := "20060102T150405.000-07:00"
 			if runtime.GOOS == "windows" {

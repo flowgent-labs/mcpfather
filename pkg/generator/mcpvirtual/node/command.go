@@ -10,6 +10,8 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,11 +54,13 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 
 	var path, localName string
 	if spec.Output.Mode == "file" {
-		path, err = spec.Output.RenderPath(id)
-		if err != nil {
-			return nil, err
+		if spec.Output.Path != "" {
+			path, err = spec.Output.RenderPath(id)
+			if err != nil {
+				return nil, err
+			}
+			localName = path
 		}
-		localName = path
 		if spec.Output.Filename != "" {
 			localName, err = spec.Output.RenderFilename(ctx, id, time.Now())
 			if err != nil {
@@ -126,21 +130,30 @@ func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []str
 			return nil, newCommandError("output", exitCode, "", stderr.String(), err)
 		}
 		dest.keep = true
-		return commandArtifactResult(exitCode, dest.path, output.lineCount(), output.size, output.truncated, nil), nil
+		return commandArtifactResult(exitCode, "local_path", dest.path, output.lineCount(), output.size, output.truncated, nil), nil
 	}
 	return inlineCommandResult(exitCode, stdout.Bytes(), stderr.String(), spec.Parse, output.truncated), nil
 }
 
-func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, id, path, localName string) (any, error) {
+func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, id, relayPath, localName string) (any, error) {
 	if transport == nil {
-		return nil, newCommandError("transport", -1, "", "", errors.New("command transport is not registered"))
+		return nil, newCommandError("transport", -1, "", "", errors.New("set spec.upstream or register a command transport"))
+	}
+	var store pipeline.CommandArtifactStore
+	fileOperation := "move"
+	if spec.Output.Mode == "file" && spec.Output.Workdir == "" {
+		store = pipeline.CommandArtifactStoreFromContext(ctx)
+		if store == nil {
+			return nil, newCommandError("output", -1, "", "", errors.New("file output without a workdir requires server.tfs.enabled"))
+		}
+		fileOperation = "copy"
 	}
 	params := pipeline.CommandParams{
 		Shell: spec.Shell, Command: spec.Command, Args: args, Timeout: spec.Timeout, Parse: spec.Parse,
 		Env: maps.Clone(spec.Env), WorkingDir: spec.WorkingDir, Output: pipeline.CommandRequestOutput{Mode: spec.Output.Mode},
 	}
-	if path != "" {
-		params.Output.Path, params.Output.MaxBytes = path, spec.Output.MaxBytes
+	if spec.Output.Mode == "file" {
+		params.Output.Path, params.Output.MaxBytes = relayPath, spec.Output.MaxBytes
 	}
 	resp, err := transport.Send(ctx, pipeline.CommandRequest{
 		JSONRPC: "2.0", ID: id, Method: pipeline.CommandMethod, Params: params,
@@ -169,24 +182,38 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 			stdout = string(result.Stdout)
 		}
 	}
-	if path == "" {
+	if spec.Output.Mode != "file" {
 		return inlineCommandResult(result.ExitCode, []byte(limitCommandText(stdout)), stderr, spec.Parse,
 			result.Truncated || len(stdout) > pipeline.CommandInlineMaxBytes), nil
 	}
 
 	if result.Artifact == nil {
-		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, errors.New("relay returned no artifact"))
+		return nil, newCommandError(fileOperation, result.ExitCode, limitCommandText(stdout), stderr, errors.New("relay returned no artifact"))
 	}
 	artifact := result.Artifact
+	if store != nil {
+		if localName == "" {
+			localName = filepath.Base(artifact.VMPath)
+		}
+		maxBytes := spec.Output.MaxBytes
+		if maxBytes == 0 {
+			maxBytes = pipeline.CommandFileMaxBytes
+		}
+		location, size, err := copyCommandArtifactToTFS(ctx, artifact.VMPath, path.Base(localName), maxBytes, store)
+		if err != nil {
+			return nil, newCommandError(fileOperation, result.ExitCode, limitCommandText(stdout), stderr, err)
+		}
+		return commandArtifactResult(result.ExitCode, "url", location, artifact.LineCount, size, artifact.Truncated, artifact.NextCursor), nil
+	}
 	localPath, err := moveCommandArtifact(ctx, artifact.VMPath, spec.Output, localName)
 	if err != nil {
-		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, err)
+		return nil, newCommandError(fileOperation, result.ExitCode, limitCommandText(stdout), stderr, err)
 	}
 	data, err := readCommandArtifact(localPath, spec.Output.MaxBytes)
 	if err != nil {
 		return nil, newCommandError("output", result.ExitCode, "", stderr, err)
 	}
-	value := commandArtifactResult(result.ExitCode, localPath, artifact.LineCount, int64(len(data)), artifact.Truncated, artifact.NextCursor)
+	value := commandArtifactResult(result.ExitCode, "local_path", localPath, artifact.LineCount, int64(len(data)), artifact.Truncated, artifact.NextCursor)
 	value["stdout"] = parseCommandOutput(data, spec.Parse)
 	return value, nil
 }
@@ -210,9 +237,9 @@ func parseCommandOutput(data []byte, parse string) any {
 	return string(data)
 }
 
-func commandArtifactResult(exitCode int, path string, lines, size int64, truncated bool, cursor any) map[string]any {
+func commandArtifactResult(exitCode int, locationKey, location string, lines, size int64, truncated bool, cursor any) map[string]any {
 	artifact := map[string]any{
-		"local_path": path,
+		locationKey:  location,
 		"line_count": lines,
 		"size_bytes": size,
 		"truncated":  truncated,

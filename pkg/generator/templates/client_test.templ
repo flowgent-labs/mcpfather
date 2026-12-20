@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"{{.ModuleName}}/pkg/mcpvirtual/pipeline"
 )
 
 func TestFormatAuthorizationHeader(t *testing.T) {
@@ -1216,7 +1218,18 @@ func TestCleanTFSDirSkipsInProgressFiles(t *testing.T) {
 	oldFormal := filepath.Join(root, "old-formal")
 	oldInProgress := filepath.Join(root, "old-formal"+tfsInProgressSuffix)
 	youngFormal := filepath.Join(root, "young-formal")
-	for _, path := range []string{oldFormal, oldInProgress, youngFormal} {
+	const namedID = "tool/request_20261220T204100123456789+0800.inprogress"
+	namedFile := filepath.Join(root, filepath.FromSlash(namedID))
+	if err := os.Mkdir(filepath.Dir(namedFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(root, tfsDownloadPrivateDir, ".download-key")
+	if err := os.Mkdir(filepath.Dir(keyFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	tfsDownloadMeta.Store(namedID, tfsFileMeta{Name: filepath.Base(namedFile)})
+	t.Cleanup(func() { tfsDownloadMeta.Delete(namedID) })
+	for _, path := range []string{oldFormal, oldInProgress, youngFormal, namedFile, keyFile} {
 		if err := os.WriteFile(path, []byte("x"), 0644); err != nil {
 			t.Fatalf("write %s: %v", path, err)
 		}
@@ -1227,6 +1240,12 @@ func TestCleanTFSDirSkipsInProgressFiles(t *testing.T) {
 	}
 	if err := os.Chtimes(oldInProgress, oldTime, oldTime); err != nil {
 		t.Fatalf("chtimes old in-progress: %v", err)
+	}
+	if err := os.Chtimes(namedFile, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes named file: %v", err)
+	}
+	if err := os.Chtimes(keyFile, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes private key: %v", err)
 	}
 
 	cleanTFSDir(root, time.Now().Add(-5*time.Minute))
@@ -1239,6 +1258,39 @@ func TestCleanTFSDirSkipsInProgressFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(youngFormal); err != nil {
 		t.Fatalf("young formal file should remain, stat err=%v", err)
+	}
+	if _, err := os.Stat(namedFile); !os.IsNotExist(err) {
+		t.Fatalf("expired named file should be removed, stat err=%v", err)
+	}
+	if _, ok := tfsDownloadMeta.Load(namedID); ok {
+		t.Fatal("expired named object metadata should be removed")
+	}
+	if _, err := os.Stat(keyFile); err != nil {
+		t.Fatalf("TFS cleanup must keep the download key: %v", err)
+	}
+}
+
+func TestOpenTFSDownloadReservesUniqueNames(t *testing.T) {
+	ctx := pipeline.WithMCPRequestID(t.Context(), "same-request")
+	dir := t.TempDir()
+	at := time.Unix(0, 0).UTC()
+	first, firstPath, err := openTFSDownload(ctx, dir, ".pdf", 0600, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(first.Name(), firstPath); err != nil {
+		t.Fatal(err)
+	}
+	second, secondPath, err := openTFSDownload(ctx, dir, ".pdf", 0600, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if firstPath == secondPath || filepath.Ext(secondPath) != ".pdf" {
+		t.Fatalf("duplicate TFS name or changed extension: first = %s, second = %s", firstPath, secondPath)
 	}
 }
 

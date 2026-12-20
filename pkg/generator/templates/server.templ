@@ -23,6 +23,10 @@ import (
 // requestLoggerMiddleware logs MCP tool requests and responses
 func requestLoggerMiddleware(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (result *mcp.CallToolResult, err error) {
+		if id := request.Header.Get(internalRequestIDHeader); id != "" {
+			ctx = pipeline.WithMCPRequestID(ctx, id)
+		}
+		ctx = mcputils.WithTFSToolName(ctx, request.Params.Name)
 		start := time.Now()
 		v := mcputils.GetVerbosity()
 		sessionID := mcputils.GetSessionID(ctx)
@@ -294,8 +298,8 @@ func buildToolAnnotation(ann map[string]interface{}) mcp.ToolAnnotation {
 
 func buildVirtualHandler(entry pipeline.VirtualToolEntry) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if id := request.Header.Get(internalRequestIDHeader); id != "" {
-			ctx = pipeline.WithMCPRequestID(ctx, id)
+		if cfg := mcputils.GetConfig(); cfg != nil && cfg.Server.TFS.Enabled {
+			ctx = pipeline.WithCommandArtifactStore(ctx, mcputils.SaveCommandArtifact)
 		}
 		args := request.GetArguments()
 		if args == nil {

@@ -50,10 +50,15 @@ func TestDSLSchema_Command(t *testing.T) {
 	}
 	validateDSLConfig(t, string(example), true)
 	for name, spec := range map[string]string{
-		"map arguments":   "          command: gcloud\n          args: {filter: value}\n",
-		"invalid shell":   "          command: gcloud\n          shell: sh\n",
-		"missing workdir": "          command: gcloud\n          output: {mode: file, path: logs.json}\n",
-		"missing path":    "          command: gcloud\n          output: {mode: file, workdir: /var/log}\n",
+		"map arguments":      "          command: gcloud\n          args: {filter: value}\n",
+		"invalid shell":      "          command: gcloud\n          shell: sh\n",
+		"missing workdir":    "          command: gcloud\n          output: {mode: file, path: logs.json}\n",
+		"missing path":       "          command: gcloud\n          output: {mode: file, workdir: /var/log}\n",
+		"inline filename":    "          command: gcloud\n          output: {mode: inline, filename: logs.json}\n",
+		"flat direct file":   "          command: gcloud\n          output_mode: file\n",
+		"conflicting output": "          command: gcloud\n          mode: jsonrpc2\n          output_mode: file\n          output: {mode: inline}\n",
+		"direct upstream":    "          command: gcloud\n          upstream: relay\n",
+		"dynamic upstream":   "          command: gcloud\n          mode: jsonrpc2\n          upstream: '$input.backend'\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			validateDSLConfig(t, commandIntegrationConfig(spec), false)
@@ -68,6 +73,11 @@ func TestScenario_CommandValidation(t *testing.T) {
 		"invalid timeout":    "          command: gcloud\n          timeout: 0s\n",
 		"path traversal":     "          command: gcloud\n          output: {mode: file, path: ../logs.json, workdir: /var/log}\n",
 		"path from input":    "          command: gcloud\n          output: {mode: file, path: '{{.input.name}}', workdir: /var/log}\n",
+		"inline filename":    "          command: gcloud\n          output: {mode: inline, filename: logs.json}\n",
+		"flat direct file":   "          command: gcloud\n          output_mode: file\n",
+		"conflicting output": "          command: gcloud\n          mode: jsonrpc2\n          output_mode: file\n          output: {mode: inline}\n",
+		"direct upstream":    "          command: gcloud\n          upstream: relay\n",
+		"dynamic upstream":   "          command: gcloud\n          mode: jsonrpc2\n          upstream: '$input.backend'\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := loadCommandITConfig(t, commandIntegrationConfig(spec))
@@ -98,6 +108,23 @@ func loadCommandITConfig(t *testing.T, contents string) *config.Config {
 type commandITTransport struct {
 	url    string
 	client *http.Client
+}
+
+const exampleRelayUpstream = "mcp-relay-proxy"
+
+type exampleCommandUpstream struct {
+	transport pipeline.CommandTransport
+}
+
+func (u exampleCommandUpstream) Call(context.Context, string, string, string, string, string, map[string]string, map[string]string, any) (*pipeline.HTTPResponse, error) {
+	return nil, fmt.Errorf("unexpected HTTP step")
+}
+
+func (u exampleCommandUpstream) CommandTransport(name string) (pipeline.CommandTransport, error) {
+	if name != exampleRelayUpstream {
+		return nil, fmt.Errorf("unexpected command upstream %q", name)
+	}
+	return u.transport, nil
 }
 
 func (tr commandITTransport) Send(ctx context.Context, req pipeline.CommandRequest) (pipeline.CommandResponse, error) {
@@ -150,7 +177,7 @@ func TestScenario_CommandJSONRPCRelay(t *testing.T) {
 				if req.JSONRPC != "2.0" || req.Method != "vtools/cmd/exec" || req.ID == "" ||
 					req.Params.Command != "gcloud" || !reflect.DeepEqual(req.Params.Args, []string{"logging", "read", "a b"}) ||
 					req.Params.Shell != "cmd" || req.Params.Timeout != "2s" || req.Params.Parse != "json" ||
-					req.Params.WorkingDir != "relay-cwd" || req.Params.Env["MODE"] != "it" ||
+					req.Params.WorkingDir != "relay-cwd" || len(req.Params.Env) != 0 ||
 					!reflect.DeepEqual(req.Params.Output, wantOutput) {
 					t.Errorf("unexpected relay request: %#v", req)
 				}
@@ -169,7 +196,6 @@ func TestScenario_CommandJSONRPCRelay(t *testing.T) {
           shell: cmd
           command: gcloud
           args: [logging, read, '{{.input.filter}}']
-          env: {MODE: it}
           working_dir: relay-cwd
           timeout: 2s
           parse: json

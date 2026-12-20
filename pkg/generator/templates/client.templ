@@ -5,7 +5,11 @@ package mcputils
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	cryptorand "crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -28,6 +32,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"{{.ModuleName}}/pkg/mcpvirtual/engine"
 	"{{.ModuleName}}/pkg/mcpvirtual/pipeline"
 )
 
@@ -36,8 +41,16 @@ type contextKey string
 const HTTPHeadersContextKey contextKey = "mcp-http-headers"
 const HTTPRequestContextKey contextKey = "mcp-http-request"
 
+type tfsToolNameKey struct{}
+
+func WithTFSToolName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, tfsToolNameKey{}, name)
+}
+
 const binaryDownloadKind = "dl.tfs.mcpfather.com/v1"
 const tfsInProgressSuffix = ".inprogress"
+const tfsPendingDownloadPrefix = ".inprogress-"
+const tfsDownloadPrivateDir = ".tfs-private"
 
 const defaultTFSCleanJobTTL = 5 * time.Minute
 const tfsCleanJobInterval = 10 * time.Second
@@ -731,8 +744,34 @@ func FormatAuthorizationHeader(token string) string {
 	return "Bearer " + token
 }
 
-// NamedUpstreamHTTPClient implements pipeline.HTTPClient for extra_upstream endpoints.
+// NamedUpstreamHTTPClient dispatches pipeline HTTP and JSON-RPC command requests.
 type NamedUpstreamHTTPClient struct{}
+
+func (c *NamedUpstreamHTTPClient) CommandTransport(upstream string) (pipeline.CommandTransport, error) {
+	cfg := GetConfig()
+	if cfg == nil || cfg.Upstream[upstream].Endpoint == "" {
+		return nil, fmt.Errorf("command upstream %q requires upstream.%s.endpoint", upstream, upstream)
+	}
+	backend := cfg.Upstream[upstream]
+	transport, err := engine.NewHTTPCommandTransportWithRequestHook(backend.Endpoint, func(req *http.Request) error {
+		token, err := GetUpstreamToken(req.Context(), upstream)
+		if err != nil {
+			return err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+		}
+		if cookie, _ := staticUpstreamCookie(backend.Auth.Static); cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		InjectTraceContext(req.Context(), req.Header)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("upstream.%s.endpoint: %w", upstream, err)
+	}
+	return transport, nil
+}
 
 // ValidateHTTPMiddleware resolves policy references during virtual tool
 // registration so typos fail at startup instead of on the first request.
@@ -1106,61 +1145,179 @@ type BinaryDownloadInfo struct {
 	CreatedAt string `json:"createdAt"`
 
 	tfsPath  string
-	localURL string
+	filePath string
 }
 
 // SaveBinaryStream streams the response body directly to a file in the download
 // directory without buffering the entire content in memory.
 func SaveBinaryStream(resp *http.Response, defaultName string) (*BinaryDownloadInfo, error) {
 	fileName := DetermineFileName(resp, defaultName)
+	ctx := context.Background()
+	if resp.Request != nil {
+		ctx = resp.Request.Context()
+	}
+	return saveTFSDownload(ctx, resp.Body, fileName, defaultName, resp.Header.Get("Content-Type"), 0666)
+}
+
+// SaveCommandArtifact publishes the relay stream through the binary download data plane.
+func SaveCommandArtifact(ctx context.Context, name string, source io.Reader) (string, error) {
+	info, err := saveTFSDownload(ctx, source, name, "command", mime.TypeByExtension(filepath.Ext(name)), 0600)
+	if err != nil {
+		return "", err
+	}
+	return resolveTFSDownloadURL(ctx, info.tfsPath, fileURI(info.filePath)), nil
+}
+
+func saveTFSDownload(ctx context.Context, source io.Reader, fileName, fallbackToolName, contentType string, mode os.FileMode) (*BinaryDownloadInfo, error) {
 	downloadDir, err := resolveDownloadDir()
 	if err != nil {
 		return nil, err
 	}
-	createdAt := time.Now()
 	if err := os.MkdirAll(downloadDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create TFS download directory %s: %w", downloadDir, err)
 	}
-	fileID := uuid.New().String()
-	filePath := filepath.Join(downloadDir, fileID)
-	inProgressPath := filePath + tfsInProgressSuffix
-	f, err := os.Create(inProgressPath)
+	key, err := tfsDownloadKey(downloadDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create file %s: %w", inProgressPath, err)
+		return nil, fmt.Errorf("load TFS download key: %w", err)
 	}
+	toolName, _ := ctx.Value(tfsToolNameKey{}).(string)
+	if toolName == "" {
+		toolName = fallbackToolName
+	}
+	toolDir := pipeline.TFSToolDirectory(toolName)
+	storageDir := filepath.Join(downloadDir, toolDir)
+	if err := os.Mkdir(storageDir, 0755); err != nil && !os.IsExist(err) {
+		return nil, fmt.Errorf("create TFS tool directory: %w", err)
+	}
+	if info, err := os.Lstat(storageDir); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("invalid TFS tool directory")
+	}
+	ext := filepath.Ext(fileName)
+	if strings.ContainsAny(ext, "/\\\x00\r\n<>:\"|?*") || strings.HasSuffix(ext, ".") || strings.HasSuffix(ext, " ") {
+		ext = ""
+	}
+	createdAt := time.Now()
+	f, filePath, err := openTFSDownload(ctx, storageDir, ext, mode, createdAt)
+	if err != nil {
+		return nil, err
+	}
+	inProgressPath := f.Name()
+	published := false
+	defer func() {
+		if !published {
+			_ = os.Remove(inProgressPath)
+		}
+	}()
 	hash := sha1.New()
-	written, err := io.Copy(f, io.TeeReader(resp.Body, hash))
+	written, err := io.Copy(f, io.TeeReader(source, hash))
 	closeErr := f.Close()
 	if err != nil {
-		os.Remove(inProgressPath)
 		return nil, fmt.Errorf("failed to stream response to file %s: %w", inProgressPath, err)
 	}
 	if closeErr != nil {
-		os.Remove(inProgressPath)
 		return nil, fmt.Errorf("failed to close file %s: %w", inProgressPath, closeErr)
 	}
+	info, err := os.Stat(inProgressPath)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.Rename(inProgressPath, filePath); err != nil {
-		os.Remove(inProgressPath)
 		return nil, fmt.Errorf("failed to finalize file %s: %w", filePath, err)
 	}
-	tfsPath := "/_/tfs/download/" + fileID
-	contentType := resp.Header.Get("Content-Type")
+	published = true
+	storedName := filepath.Base(filePath)
+	objectPath := toolDir + "/" + storedName
+	token := tfsDownloadSignature(key, objectPath, info.ModTime())
+	tfsPath := "/_/tfs/download/" + url.PathEscape(toolDir) + "/" + url.PathEscape(storedName) + "?token=" + token
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	} else if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && mediaType != "" {
 		contentType = mediaType
 	}
-	tfsDownloadMeta.Store(fileID, tfsFileMeta{Name: fileName, ContentType: contentType})
+	tfsDownloadMeta.Store(objectPath, tfsFileMeta{Name: storedName, ContentType: contentType})
 	return &BinaryDownloadInfo{
 		Kind:      binaryDownloadKind,
-		Name:      fileName,
+		Name:      storedName,
 		Type:      contentType,
 		SHA1:      hex.EncodeToString(hash.Sum(nil)),
 		Size:      written,
 		CreatedAt: formatRFC3339Millis(createdAt),
 		tfsPath:   tfsPath,
-		localURL:  fileURI(filePath),
+		filePath:  filePath,
 	}, nil
+}
+
+func openTFSDownload(ctx context.Context, dir, ext string, mode os.FileMode, at time.Time) (*os.File, string, error) {
+	fallbackID := cryptorand.Text()
+	for offset := 0; offset < 32; offset++ {
+		name := pipeline.TFSFilename(ctx, fallbackID, ext, at.Add(time.Duration(offset)))
+		filePath := filepath.Join(dir, name)
+		f, err := os.OpenFile(filepath.Join(dir, tfsPendingDownloadPrefix+name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		_, err = os.Lstat(filePath)
+		if os.IsNotExist(err) {
+			return f, filePath, nil
+		}
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("could not reserve a unique TFS download filename")
+}
+
+func tfsDownloadKey(downloadDir string) ([]byte, error) {
+	dir := filepath.Join(downloadDir, tfsDownloadPrivateDir)
+	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+		return nil, err
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("invalid private TFS directory")
+	}
+	keyPath := filepath.Join(dir, ".download-key")
+	readKey := func() ([]byte, error) {
+		key, err := os.ReadFile(keyPath)
+		if err == nil && len(key) != 32 {
+			return nil, fmt.Errorf("invalid TFS download key")
+		}
+		return key, err
+	}
+	if key, err := readKey(); !os.IsNotExist(err) {
+		return key, err
+	}
+	key := make([]byte, 32)
+	if _, err := cryptorand.Read(key); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(dir, ".download-key-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(key)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if err := os.Link(file.Name(), keyPath); err != nil && !os.IsExist(err) {
+		return nil, err
+	}
+	return readKey()
+}
+
+func tfsDownloadSignature(key []byte, objectPath string, modified time.Time) string {
+	signature := hmac.New(sha256.New, key)
+	fmt.Fprintf(signature, "%s\n%d", objectPath, modified.UnixNano())
+	return base64.RawURLEncoding.EncodeToString(signature.Sum(nil))
 }
 
 func binaryDownloadToolResult(ctx context.Context, info *BinaryDownloadInfo) (*mcp.CallToolResult, error) {
@@ -1168,7 +1325,7 @@ func binaryDownloadToolResult(ctx context.Context, info *BinaryDownloadInfo) (*m
 		return mcp.NewToolResultError("binary download result is empty"), nil
 	}
 	out := *info
-	out.URL = resolveTFSDownloadURL(ctx, info.tfsPath, info.localURL)
+	out.URL = resolveTFSDownloadURL(ctx, info.tfsPath, fileURI(info.filePath))
 	b, err := json.Marshal(out)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode binary download result: %w", err)
@@ -1308,9 +1465,15 @@ func cleanTFSDir(root string, cutoff time.Time) {
 			return nil
 		}
 		if d.IsDir() {
+			if filepath.Dir(path) == root && d.Name() == tfsDownloadPrivateDir {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if strings.HasSuffix(d.Name(), tfsInProgressSuffix) {
+		parent := filepath.Dir(path)
+		named := parent != root && filepath.Dir(parent) == root
+		if (named && strings.HasPrefix(d.Name(), tfsPendingDownloadPrefix)) ||
+			(!named && strings.HasSuffix(d.Name(), tfsInProgressSuffix)) {
 			return nil
 		}
 		info, err := d.Info()
@@ -1318,8 +1481,11 @@ func cleanTFSDir(root string, cutoff time.Time) {
 			return nil
 		}
 		if info.ModTime().Before(cutoff) {
-			_ = os.Remove(path)
-			tfsDownloadMeta.Delete(d.Name())
+			objectPath := d.Name()
+			if named {
+				objectPath = filepath.Base(parent) + "/" + objectPath
+			}
+			removeTFSObject(path, objectPath)
 		}
 		return nil
 	})
@@ -1986,14 +2152,18 @@ func generateFileID(originalName string) string {
 	return uuid.New().String() + suffix
 }
 
-func validTFSObjectName(name string) bool {
+func validTFSPathComponent(name string) bool {
 	if name == "" || name == "." || name == ".." {
 		return false
 	}
 	if strings.ContainsAny(name, `/\`) {
 		return false
 	}
-	return !strings.HasSuffix(name, tfsInProgressSuffix)
+	return true
+}
+
+func validTFSObjectName(name string) bool {
+	return validTFSPathComponent(name) && !strings.HasSuffix(name, tfsInProgressSuffix)
 }
 
 func contentDispositionAttachment(name string) string {
@@ -2001,7 +2171,8 @@ func contentDispositionAttachment(name string) string {
 		return "attachment"
 	}
 	safe := strings.NewReplacer("\\", "_", `"`, "_", "\r", "_", "\n", "_").Replace(filepath.Base(name))
-	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safe, url.PathEscape(safe))
+	encoded := strings.ReplaceAll(url.QueryEscape(safe), "+", "%20")
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safe, encoded)
 }
 
 func resolveTFSObjectPath(fileID string, dirs ...func() (string, error)) (string, error) {
@@ -2014,11 +2185,38 @@ func resolveTFSObjectPath(fileID string, dirs ...func() (string, error)) (string
 		if !isPathWithinDir(filePath, dir) {
 			continue
 		}
-		if _, err := os.Stat(filePath); err == nil {
+		info, err := os.Lstat(filePath)
+		if err != nil {
+			continue
+		}
+		if info.Mode().IsRegular() {
 			return filePath, nil
 		}
 	}
 	return "", os.ErrNotExist
+}
+
+func resolveNamedTFSDownload(toolName, name string) (string, error) {
+	dir, err := resolveDownloadDir()
+	if err != nil {
+		return "", err
+	}
+	toolDir := filepath.Join(dir, toolName)
+	if info, err := os.Lstat(toolDir); err != nil || !info.IsDir() {
+		return "", os.ErrNotExist
+	}
+	filePath := filepath.Join(toolDir, name)
+	if info, err := os.Lstat(filePath); err != nil || !info.Mode().IsRegular() {
+		return "", os.ErrNotExist
+	}
+	return filePath, nil
+}
+
+func removeTFSObject(filePath, objectPath string) {
+	if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
+		return
+	}
+	tfsDownloadMeta.Delete(objectPath)
 }
 
 type tfsDownloadResponseRecorder struct {
@@ -2065,21 +2263,31 @@ func (r *tfsDownloadResponseRecorder) completed(fileSize int64) bool {
 
 // HandleTFSDownload serves a binary file from the TFS download/upload staging
 // directories once.
-// URL pattern: GET /_/tfs/download/{uuid}
+// Downloads use /_/tfs/download/{tool}/{filename} with a signed query token.
+// Legacy files and uploads continue to use /_/tfs/download/{id}.
 func HandleTFSDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	// Extract path after /_/tfs/download/
-	fileID := strings.TrimPrefix(r.URL.Path, "/_/tfs/download/")
-	if fileID == "" || fileID == r.URL.Path || !validTFSObjectName(fileID) {
+	objectPath := strings.TrimPrefix(r.URL.Path, "/_/tfs/download/")
+	first, name, named := strings.Cut(objectPath, "/")
+	if objectPath == r.URL.Path || !validTFSPathComponent(first) ||
+		(!named && strings.HasSuffix(first, tfsInProgressSuffix)) ||
+		(named && (first == tfsDownloadPrivateDir || !validTFSPathComponent(name) ||
+			strings.HasPrefix(name, tfsPendingDownloadPrefix) || strings.ContainsAny(first+name, ":\x00\r\n"))) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
 
-	filePath, err := resolveTFSObjectPath(fileID, resolveDownloadDir, resolveUploadDir)
+	var filePath string
+	var err error
+	if named {
+		filePath, err = resolveNamedTFSDownload(first, name)
+	} else {
+		filePath, err = resolveTFSObjectPath(first, resolveDownloadDir, resolveUploadDir)
+	}
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -2096,21 +2304,36 @@ func HandleTFSDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if metaRaw, ok := tfsDownloadMeta.Load(fileID); ok {
+	if named {
+		key, err := tfsDownloadKey(filepath.Dir(filepath.Dir(filePath)))
+		token := r.URL.Query().Get("token")
+		if err != nil || !hmac.Equal([]byte(token), []byte(tfsDownloadSignature(key, objectPath, stat.ModTime()))) {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	attachment := name
+	if metaRaw, ok := tfsDownloadMeta.Load(objectPath); ok {
 		if meta, ok := metaRaw.(tfsFileMeta); ok {
 			if meta.ContentType != "" {
 				w.Header().Set("Content-Type", meta.ContentType)
 			}
 			if meta.Name != "" {
-				w.Header().Set("Content-Disposition", contentDispositionAttachment(meta.Name))
+				attachment = meta.Name
 			}
 		}
 	}
+	if attachment != "" {
+		w.Header().Set("Content-Disposition", contentDispositionAttachment(attachment))
+	}
+	if name == "" {
+		name = first
+	}
 	recorder := &tfsDownloadResponseRecorder{ResponseWriter: w}
-	http.ServeContent(recorder, r, fileID, stat.ModTime(), f)
+	http.ServeContent(recorder, r, name, stat.ModTime(), f)
 	if recorder.completed(stat.Size()) {
-		_ = os.Remove(filePath)
-		tfsDownloadMeta.Delete(fileID)
+		_ = f.Close()
+		removeTFSObject(filePath, objectPath)
 	}
 }
 

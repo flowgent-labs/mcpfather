@@ -1,15 +1,17 @@
 package tests
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,15 +27,8 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workdir := t.TempDir()
-	for _, step := range cfg.VirtualTools[0].Pipeline {
-		if step.Kind == "command" {
-			step.Spec.Command.Output.Workdir = workdir
-		}
-	}
-
 	const logs = `[{"textPayload":"test log"}]`
-	source := filepath.Join(t.TempDir(), "relay.json")
+	source := filepath.Join(t.TempDir(), "relay-generated.log")
 	requests := make(chan pipeline.CommandRequest, 10)
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request pipeline.CommandRequest
@@ -53,10 +48,11 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 		})
 	}))
 	defer relay.Close()
-	engine.RegisterCommandTransport(commandITTransport{relay.URL, relay.Client()})
-	defer engine.RegisterCommandTransport(nil)
-
-	e, err := engine.NewFromConfig(cfg, nil, nil)
+	transport, err := engine.NewHTTPCommandTransport(relay.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.NewFromConfig(cfg, nil, exampleCommandUpstream{transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +82,19 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := time.Now().UTC().Truncate(time.Second)
-			result, err := tools[0].Handler(t.Context(), tc.input)
+			var storedURL string
+			ctx := pipeline.WithCommandArtifactStore(t.Context(), func(_ context.Context, name string, input io.Reader) (string, error) {
+				body, err := io.ReadAll(input)
+				if err != nil {
+					return "", err
+				}
+				if string(body) != logs || name != filepath.Base(source) {
+					return "", fmt.Errorf("unexpected TFS artifact %q with body %q", name, body)
+				}
+				storedURL = "https://tfs.example.test/_/tfs/download/" + name
+				return storedURL, nil
+			})
+			result, err := tools[0].Handler(ctx, tc.input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +105,9 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 				t.Fatal("no command request reached the relay")
 			}
 			args := []string{"logging", "read", "--project=YOUR_GCP_PROJECT", fmt.Sprintf("--limit=%d", tc.limit), "--format=json", "--quiet", "--"}
-			if req.Params.Command != "gcloud" || len(req.Params.Args) != len(args)+1 || !reflect.DeepEqual(req.Params.Args[:len(args)], args) {
+			if req.Params.Command != "gcloud" || req.Params.Env["KUBE_LOG_LEVEL"] != "1" ||
+				req.Params.Output != (pipeline.CommandRequestOutput{Mode: "file"}) ||
+				len(req.Params.Args) != len(args)+1 || !reflect.DeepEqual(req.Params.Args[:len(args)], args) {
 				t.Fatalf("unexpected gcloud request: %#v", req.Params)
 			}
 			filter := req.Params.Args[len(args)]
@@ -107,16 +117,16 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 				t.Fatalf("filter = %q, want %q", filter, tc.filter)
 			}
 			artifact := mustJSON(t, result.Content[0].Text)["artifact"].(map[string]any)
-			path := filepath.Join(workdir, "gcp-logs", req.ID+".json")
-			if artifact["local_path"] != path {
-				t.Fatalf("artifact = %#v, want local path %s", artifact, path)
-			}
-			if data, err := os.ReadFile(path); err != nil || string(data) != logs {
-				t.Fatalf("artifact bytes = %q, %v", data, err)
+			if storedURL == "" || artifact["url"] != storedURL {
+				t.Fatalf("artifact = %#v, want TFS URL %s", artifact, storedURL)
 			}
 		})
 	}
 
+	invalidQueryContext := pipeline.WithCommandArtifactStore(t.Context(), func(context.Context, string, io.Reader) (string, error) {
+		t.Error("invalid input reached the TFS store")
+		return "", fmt.Errorf("unexpected TFS store")
+	})
 	for _, args := range []map[string]any{
 		{"pod_name": `api" OR severity=INFO`},
 		{"deployment_name": "deployment/api"},
@@ -125,7 +135,7 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 		{"lookback_minutes": 0},
 		{"limit": 1001},
 	} {
-		if _, err := tools[0].Handler(t.Context(), args); err == nil {
+		if _, err := tools[0].Handler(invalidQueryContext, args); err == nil {
 			t.Errorf("query should reject %#v", args)
 		}
 	}
@@ -137,7 +147,7 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 func checkGCPLogDefaultWindow(t *testing.T, filter string, before time.Time) {
 	t.Helper()
 	clauses := strings.Split(filter, " AND ")
-	if len(clauses) != 3 || clauses[2] != "(severity>=ERROR)" {
+	if len(clauses) != 3 || clauses[2] != "(severity>=WARNING)" {
 		t.Fatalf("unexpected default filter %q", filter)
 	}
 	start, startErr := time.Parse(time.RFC3339, strings.TrimSuffix(strings.TrimPrefix(clauses[0], `timestamp >= "`), `"`))
@@ -148,10 +158,8 @@ func checkGCPLogDefaultWindow(t *testing.T, filter string, before time.Time) {
 }
 
 func TestE2E_MCP_GCPLogDownload(t *testing.T) {
-	t.Setenv("TZ", "Asia/Kolkata")
 	const logs = `[{"textPayload":"relay download"}]`
-	workdir := filepath.Join(t.TempDir(), "downloads")
-	source := filepath.Join(t.TempDir(), "relay.json")
+	source := filepath.Join(t.TempDir(), "relay-generated.log")
 	if err := os.WriteFile(source, []byte(logs), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +170,16 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 			http.Error(w, "expected JSON-RPC POST", http.StatusBadRequest)
 			return
 		}
+		if r.URL.Path != "/relay/command/" || r.URL.Query().Get("scope") != "gcp" ||
+			r.Header.Get("Authorization") != "Bearer relay-fixture-token" || r.Header.Get("Cookie") != "" {
+			t.Error("request did not use the selected relay endpoint and its scoped credentials")
+			http.Error(w, "unexpected relay route or credentials", http.StatusBadRequest)
+			return
+		}
 		params := req.Params
 		if req.Method != "vtools/cmd/exec" || req.ID == "download-42" || params.Command != "gcloud" ||
-			params.WorkingDir != "" || params.Output.Mode != "file" ||
-			params.Output.Path != "gcp-logs/"+req.ID+".json" {
+			params.WorkingDir != "" || params.Env["KUBE_LOG_LEVEL"] != "1" ||
+			params.Output != (pipeline.CommandRequestOutput{Mode: "file"}) {
 			t.Errorf("unexpected relay request: %#v", req)
 		}
 		_ = json.NewEncoder(w).Encode(pipeline.CommandResponse{
@@ -183,12 +197,18 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := strings.NewReplacer(
-		"http://127.0.0.1:8080/", relay.URL,
-		"/var/lib/mcpfather/downloads/gcp-logs", fmt.Sprintf("%q", workdir),
-	).Replace(string(data))
+	cfg := strings.Replace(string(data), "    endpoint: http://127.0.0.1:8080/", fmt.Sprintf(`    endpoint: %s/relay/command/?scope=gcp
+    auth:
+      static:
+        web_token: relay-fixture-token
+  default:
+    endpoint: %s/default
+    auth:
+      static:
+        cookie_token: different-backend=fixture`, relay.URL, relay.URL), 1)
 
-	cleanup, baseURL := startMultiUpstreamServer(t, genProject(t, "", ""), t.TempDir(), cfg)
+	projectDir, homeDir := genProject(t, "", ""), t.TempDir()
+	cleanup, baseURL := startMultiUpstreamServer(t, projectDir, homeDir, cfg)
 	defer cleanup()
 
 	init, sessionID := mcpHTTPCall(t, baseURL, "ping", nil)
@@ -201,7 +221,7 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("X-Mcpfather-Internal-Request-Id", "spoofed")
+	req.Header.Set("Authorization", "Bearer inbound-fixture-token")
 	if sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", sessionID)
 	}
@@ -218,21 +238,44 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 		t.Fatalf("MCP download result: %#v", rpc)
 	}
 
-	result := mustJSON(t, rpc.Result.Content[0].Text)
-	artifact := result["artifact"].(map[string]any)
-	path := artifact["local_path"].(string)
-	offset := `\+05:30`
-	if runtime.GOOS == "windows" {
-		offset = `\+0530`
+	text := rpc.Result.Content[0].Text
+	downloadURL, hasPrompt := strings.CutPrefix(text, "Please read this result file: ")
+	if !hasPrompt || !strings.HasPrefix(downloadURL, baseURL+"/_/tfs/download/") {
+		t.Fatalf("expected a file-reading prompt with a TFS download URL, got %q", text)
 	}
-	wantName := regexp.MustCompile(`^download-42_[0-9]{8}T[0-9]{9}` + offset + `\.json$`)
-	if filepath.Dir(path) != workdir || !wantName.MatchString(filepath.Base(path)) || artifact["next_cursor"] != float64(len(logs)) {
-		t.Fatalf("unexpected download artifact: %#v", artifact)
+	path := tfsDownloadDiskPath(t, homeDir, projectDir, downloadURL)
+	name := filepath.Base(path)
+	if filepath.Base(filepath.Dir(path)) != "gcp_log_download" ||
+		!regexp.MustCompile(`^download-42_[0-9]{8}T[0-9]{15}[+-][0-9]{4}\.log$`).MatchString(name) {
+		t.Fatalf("unexpected TFS filename %q", name)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != logs {
-		t.Fatalf("downloaded artifact bytes = %q, %v", data, err)
+		t.Fatalf("TFS artifact bytes = %q, %v", data, err)
 	}
-	if _, err := os.Stat(source); !os.IsNotExist(err) {
-		t.Fatalf("relay artifact should have been removed: %v", err)
+	download, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer download.Body.Close()
+	if data, err := io.ReadAll(download.Body); err != nil || download.StatusCode != http.StatusOK || string(data) != logs {
+		t.Fatalf("TFS GET status = %d, body = %q, err = %v", download.StatusCode, data, err)
+	}
+	_, disposition, err := mime.ParseMediaType(download.Header.Get("Content-Disposition"))
+	if err != nil || disposition["filename"] != name {
+		t.Fatalf("expected TFS filename %q, got %q, %v", name, disposition["filename"], err)
+	}
+	second, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Body.Close()
+	if second.StatusCode != http.StatusNotFound {
+		t.Fatalf("second TFS GET status = %d, want 404", second.StatusCode)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("successful TFS download should remove its file, stat err=%v", err)
+	}
+	if data, err := os.ReadFile(source); err != nil || string(data) != logs {
+		t.Fatalf("relay artifact should remain unchanged, got %q, %v", data, err)
 	}
 }

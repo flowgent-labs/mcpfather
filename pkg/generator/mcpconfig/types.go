@@ -24,9 +24,8 @@ type Config struct {
 // pipeline nodes bind policies by name; omitted bindings use built-in policies
 // registered by the generated MCP process.
 type MiddlewareConfig struct {
-	HTTPClientPool       map[string]HTTPClientPoolConfig `yaml:"http_client_pool"`
-	Retry                map[string]RetryConfig          `yaml:"retry"`
-	CommandRelayEndpoint string                          `yaml:"command_relay_endpoint,omitempty"`
+	HTTPClientPool map[string]HTTPClientPoolConfig `yaml:"http_client_pool"`
+	Retry          map[string]RetryConfig          `yaml:"retry"`
 }
 
 // HTTPClientPoolConfig controls one reusable outbound HTTP client/transport pool.
@@ -90,7 +89,7 @@ type ServerConfig struct {
 // HTTP endpoints that handle binary file upload/download as a dedicated
 // data plane, separate from the JSON-RPC 2.0 control plane at /mcp.
 // Upload:  POST /_/tfs/upload/{uuid}
-// Download: GET  /_/tfs/download/{uuid}
+// Download: GET  /_/tfs/download/{tool}/{filename}?token=...
 // Files are stored under ~/.{serviceName}/tfs/{download,upload}/.
 type TFSConfig struct {
 	Enabled bool `yaml:"enabled"`

@@ -1,23 +1,55 @@
 # Install the reviewed FlinkDeployment manifest and enable each operation explicitly.
 # The dedicated kubeconfig must grant write access only to the intended Flink resources.
+server:
+  auth:
+    oidc:
+      enabled: false
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+upstream:
+  mcp-relay-proxy:
+    endpoint: http://127.0.0.1:8080/
+
+native_tools: {} # Set expose to select native tools.
+
 virtual_tools:
   - name: k8s_flink_apply_deployment
     description: Apply the reviewed FlinkDeployment manifest in the flink namespace.
     enabled: false
     annotations: &mutating {readOnlyHint: false, destructiveHint: true}
-    input_schema: &empty_input {type: object, additionalProperties: false}
+    input_schema: &lifecycle_input
+      type: object
+      properties:
+        namespace: {type: string, enum: &lifecycle_namespaces [flink], default: flink}
+      additionalProperties: false
     pipeline:
+      - &validate_lifecycle_namespace
+        id: namespace
+        kind: jq
+        spec:
+          from: $input
+          vars: {allowed: *lifecycle_namespaces}
+          expr: '.namespace as $name | if any($allowed[]; . == $name) then $name else error("namespace is not configured for Flink lifecycle operations") end'
       - id: result
         kind: command
         spec:
-          command: kubectl
-          env: &lifecycle_credentials {KUBECONFIG: /etc/mcpfather/kube-flink-lifecycle.conf}
+          <<: &lifecycle_command
+            <<: &relay_command
+              mode: jsonrpc2
+              upstream: mcp-relay-proxy
+            command: kubectl
+            env: &kube_env {KUBECONFIG: '$HOME/.kube/config.gke.myproject_automation', KUBE_LOG_LEVEL: '1'}
+            timeout: 30s
           args:
-            - &namespace --namespace=flink
-            - &request_timeout --request-timeout=25s
+            - &namespace_arg '--namespace={{.namespace}}'
+            - &lifecycle_request_timeout --request-timeout=25s
             - apply
             - &manifest --filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml
-          timeout: &timeout 30s
       - &return_result
         id: done
         kind: return
@@ -27,13 +59,117 @@ virtual_tools:
     description: Request deletion of the resources in the fixed FlinkDeployment manifest.
     enabled: false
     annotations: *mutating
-    input_schema: *empty_input
+    input_schema: *lifecycle_input
     pipeline:
+      - *validate_lifecycle_namespace
       - id: result
         kind: command
         spec:
-          command: kubectl
-          env: *lifecycle_credentials
-          args: [*namespace, *request_timeout, delete, *manifest, --ignore-not-found=true, --wait=false]
-          timeout: *timeout
+          <<: *lifecycle_command
+          args: [*namespace_arg, *lifecycle_request_timeout, delete, *manifest, --ignore-not-found=true, --wait=false]
+      - *return_result
+
+  - name: k8s_flink_list_deployments_and_session_jobs
+    description: List FlinkDeployment and FlinkSessionJob resources in an approved namespace.
+    annotations: &read_only {readOnlyHint: true}
+    input_schema:
+      type: object
+      properties:
+        namespace: &flink_namespace {type: string, enum: &flink_namespaces [flink, flink-operator], default: flink}
+      additionalProperties: false
+    pipeline:
+      - &validate_namespace
+        id: namespace
+        kind: jq
+        spec:
+          from: $input
+          vars: {allowed: *flink_namespaces}
+          expr: '.namespace as $name | if any($allowed[]; . == $name) then $name else error("namespace is not configured for Flink diagnostics") end'
+      - id: result
+        kind: command
+        spec:
+          <<: &read_command
+            <<: *relay_command
+            command: kubectl
+            env: *kube_env
+            timeout: 20s
+          args: [*namespace_arg, &request_timeout --request-timeout=15s, get, 'flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org', -o, wide]
+      - *return_result
+
+  - name: k8s_flink_describe_deployment
+    description: Describe a FlinkDeployment, including reconciliation and job status.
+    annotations: *read_only
+    input_schema:
+      type: object
+      required: [name]
+      properties:
+        namespace: *flink_namespace
+        name: &resource_name {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'}
+      additionalProperties: false
+    pipeline:
+      - *validate_namespace
+      - id: name
+        kind: jq
+        spec: &validate_resource_name
+          from: $input.name
+          expr: |
+            if type == "string" and length <= 253 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+              then . else error("invalid Kubernetes resource name") end
+      - id: result
+        kind: command
+        spec:
+          <<: *read_command
+          args: [*namespace_arg, *request_timeout, describe, 'flinkdeployments.flink.apache.org/{{.name}}']
+      - *return_result
+
+  - name: k8s_flink_operator_logs
+    description: Read recent logs from the configured Flink Kubernetes Operator Deployment.
+    annotations: *read_only
+    input_schema:
+      type: object
+      properties:
+        namespace: {<<: *flink_namespace, default: flink-operator}
+        deployment: {<<: *resource_name, default: flink-kubernetes-operator}
+        lookback_minutes: {type: integer, minimum: 1, default: 30}
+        start_time: {type: string, description: UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) that overrides lookback_minutes.}
+        tail_lines: {type: integer, minimum: 1, default: 200}
+        limit_bytes: {type: integer, minimum: 1, maximum: 1048576, default: 1048576}
+        timestamps: {type: boolean, default: true}
+      additionalProperties: false
+    pipeline:
+      - *validate_namespace
+      - id: deployment
+        kind: jq
+        spec: {<<: *validate_resource_name, from: $input.deployment}
+      - id: log_window
+        kind: jq
+        spec:
+          from: $input
+          expr: |
+            def positive_integer: type == "number" and . >= 1 and floor == .;
+            if (.lookback_minutes | positive_integer) and (.tail_lines | positive_integer)
+               and (.limit_bytes | positive_integer and . <= 1048576) and (.timestamps | type == "boolean")
+            then {
+              tail_lines, limit_bytes, timestamps,
+              since_arg: (
+                if .start_time == null then "--since=\(.lookback_minutes)m"
+                elif (.start_time | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+                then "--since-time=" + (.start_time | fromdateiso8601 | todateiso8601)
+                else error("start_time must be a UTC timestamp in YYYY-MM-DDTHH:MM:SSZ format") end
+              )
+            }
+            else error("invalid log window, byte limit, or timestamps flag") end
+      - id: result
+        kind: command
+        spec:
+          <<: *read_command
+          args:
+            - *namespace_arg
+            - *request_timeout
+            - logs
+            - 'deployment/{{.deployment}}'
+            - '{{.log_window.since_arg}}'
+            - '--tail={{.log_window.tail_lines}}'
+            - '--limit-bytes={{.log_window.limit_bytes}}'
+            - '--timestamps={{.log_window.timestamps}}'
       - *return_result

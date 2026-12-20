@@ -21,7 +21,7 @@ import (
 
 // dockerAvailable checks whether the docker CLI is available.
 func dockerAvailable() bool {
-	_, err := exec.LookPath("/bin/docker")
+	_, err := exec.LookPath("docker")
 	return err == nil
 }
 

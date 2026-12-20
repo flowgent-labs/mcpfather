@@ -11,8 +11,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1265,10 +1265,11 @@ func TestDownload_BinaryFileSavedLocally(t *testing.T) {
 	)
 
 	result := mustDownloadResult(t, stdout)
-	if result["name"] != "report.pdf" {
-		t.Fatalf("name = %v, want report.pdf", result["name"])
-	}
 	localPath := mustFileURIPath(t, result["url"].(string))
+	if name := filepath.Base(localPath); result["name"] != name || filepath.Ext(name) != ".pdf" ||
+		filepath.Base(filepath.Dir(localPath)) != "DownloadReport" {
+		t.Fatalf("download name = %v, disk name = %q, want matching names with .pdf suffix", result["name"], name)
+	}
 	if !strings.Contains(localPath, filepath.Join(homeDir, "."+filepath.Base(projectDir), "tfs", "download")) {
 		t.Fatalf("download local path %q is not under test HOME %q", localPath, homeDir)
 	}
@@ -1301,15 +1302,12 @@ func TestDownload_NoContentDisposition_UsesDefaultName(t *testing.T) {
 	)
 
 	result := mustDownloadResult(t, stdout)
-	// When no Content-Disposition is set, DetermineFileName falls back to
-	// the URL path last segment ("download" from /download endpoint) or
-	// Content-Type-based extension. The TFS layer wraps it in a UUID name,
-	// so verify the content was saved correctly rather than the exact name.
-	if fileName, _ := result["name"].(string); !strings.Contains(fileName, "download") {
-		t.Errorf("expected filename derived from URL path or content-type, got: %q", fileName)
-	}
-
 	localPath := mustFileURIPath(t, result["url"].(string))
+	// The original fallback is the final URL segment, which has no extension.
+	if name := filepath.Base(localPath); result["name"] != name || filepath.Ext(name) != "" ||
+		filepath.Base(filepath.Dir(localPath)) != "DownloadReport" {
+		t.Fatalf("download name = %v, disk name = %q, want matching names without an extension", result["name"], name)
+	}
 	if !strings.Contains(localPath, filepath.Join(homeDir, "."+filepath.Base(projectDir), "tfs", "download")) {
 		t.Fatalf("download local path %q is not under test HOME %q", localPath, homeDir)
 	}
@@ -2595,8 +2593,10 @@ func TestMcpclientSh_DownloadURLIsOneShot(t *testing.T) {
 		t.Fatalf("download URL = %q, want %s/_/tfs/download/...", downloadURL, baseURL)
 	}
 
-	fileID := path.Base(downloadURL)
-	localPath := filepath.Join(homeDir, "."+filepath.Base(dir), "tfs", "download", fileID)
+	localPath := tfsDownloadDiskPath(t, homeDir, dir, downloadURL)
+	if filepath.Base(localPath) != result["name"] {
+		t.Fatalf("download URL filename = %q, result name = %v", filepath.Base(localPath), result["name"])
+	}
 	if _, err := os.Stat(localPath); err != nil {
 		t.Fatalf("expected TFS download file before first GET at %s: %v", localPath, err)
 	}
@@ -3223,10 +3223,22 @@ func TestE2E_Core_BinaryContentType(t *testing.T) {
 	}
 	downloadURL, _ := data["url"].(string)
 	if downloadURL != "" {
-		fileID := path.Base(downloadURL)
-		localPath := filepath.Join(homeDir, "."+filepath.Base(dir), "tfs", "download", fileID)
+		localPath := tfsDownloadDiskPath(t, homeDir, dir, downloadURL)
+		if name := filepath.Base(localPath); data["name"] != name || filepath.Base(filepath.Dir(localPath)) != "DownloadReport" ||
+			!regexp.MustCompile(`^2_[0-9]{8}T[0-9]{15}[+-][0-9]{4}\.bin$`).MatchString(name) {
+			t.Fatalf("download name = %v, disk name = %q", data["name"], name)
+		}
 		if _, err := os.Stat(localPath); err != nil {
 			t.Fatalf("expected local download file before GET at %s: %v", localPath, err)
+		}
+		unsignedURL, _, _ := strings.Cut(downloadURL, "?")
+		unsigned, err := http.Get(unsignedURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unsigned.Body.Close()
+		if unsigned.StatusCode != http.StatusNotFound {
+			t.Fatalf("download without its token returned %d, want 404", unsigned.StatusCode)
 		}
 		resp, err := http.Get(downloadURL)
 		if err != nil {
@@ -3254,6 +3266,21 @@ func TestE2E_Core_BinaryContentType(t *testing.T) {
 	}
 }
 
+func tfsDownloadDiskPath(t *testing.T, homeDir, projectDir, downloadURL string) string {
+	t.Helper()
+	uri, err := url.Parse(downloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objectPath, ok := strings.CutPrefix(uri.Path, "/_/tfs/download/")
+	toolName, filename, named := strings.Cut(objectPath, "/")
+	if !ok || !named || toolName == "" || filename == "" || strings.ContainsAny(filename, "/\\") ||
+		uri.Query().Get("token") == "" {
+		t.Fatalf("invalid named TFS download URL %q", downloadURL)
+	}
+	return filepath.Join(homeDir, "."+filepath.Base(projectDir), "tfs", "download", toolName, filename)
+}
+
 func TestE2E_Core_BinaryDownloadBaseURIOverride(t *testing.T) {
 	mock := NewCoreMockService()
 	mock.RegisterContentTypeScenario()
@@ -3269,8 +3296,9 @@ func TestE2E_Core_BinaryDownloadBaseURIOverride(t *testing.T) {
 
 	result := callNativeTool(t, baseURL, "DownloadReport", map[string]interface{}{})
 	data := mustDownloadResult(t, result)
-	if got, _ := data["url"].(string); !strings.HasPrefix(got, baseURI+"/_/tfs/download/") || strings.Contains(got, "?") {
-		t.Errorf("download url = %q, want %s/_/tfs/download/{uuid} without query", got, baseURI)
+	if got, _ := data["url"].(string); !strings.HasPrefix(got, baseURI+"/_/tfs/download/DownloadReport/") ||
+		!strings.Contains(got, "?token=") {
+		t.Errorf("download URL = %q, want a signed DownloadReport path under %s", got, baseURI)
 	}
 }
 

@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -145,6 +146,32 @@ func TestForeachNode_Unordered(t *testing.T) {
 	arr := result.([]interface{})
 	if len(arr) != 2 {
 		t.Errorf("expected 2 results, got %d", len(arr))
+	}
+}
+
+func TestForeachNode_ReportsItemFailure(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		preserveOrder bool
+	}{
+		{name: "ordered", preserveOrder: true},
+		{name: "unordered"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rctx := newMockCtx(nil)
+			rctx.SetOutput("items", make([]interface{}, 256))
+			step := &pipeline.StepConfig{Spec: pipeline.StepSpec{
+				In: "$items", As: "item", Concurrency: 8, PreserveOrder: test.preserveOrder,
+				Pipeline: []pipeline.StepConfig{
+					{ID: "fail", Kind: "jq", Spec: pipeline.StepSpec{Expr: `error("item failed")`}},
+					{ID: "done", Kind: "emit", Spec: pipeline.StepSpec{From: "$fail"}},
+				},
+			}}
+			_, err := ForeachNode(t.Context(), step, rctx, &mockExecutor{})
+			if err == nil || !strings.Contains(err.Error(), "item failed") {
+				t.Fatalf("expected the item error, got %v", err)
+			}
+		})
 	}
 }
 
