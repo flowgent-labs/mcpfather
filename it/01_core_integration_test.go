@@ -3886,7 +3886,7 @@ native_tools:
 }
 
 // TestConfig_EmptyExpose_AllToolsAvailable verifies backward compatibility:
-// when the config file exists but has no tools.expose section, all tools
+// when the config file exists but has no native_tools.expose section, all tools
 // are still available.
 func TestConfig_EmptyExpose_AllToolsAvailable(t *testing.T) {
 	mock := NewCoreMockService()
@@ -3899,9 +3899,9 @@ func TestConfig_EmptyExpose_AllToolsAvailable(t *testing.T) {
 	homeDir := t.TempDir()
 	serviceName := filepath.Base(dir)
 
-	// Config file with upstream section only, no tools.expose
 	cfg := `
 upstream:
+  default:
     enable_mcp_session_forward: false
 runtime:
 `
