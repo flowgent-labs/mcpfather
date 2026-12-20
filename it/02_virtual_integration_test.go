@@ -4029,8 +4029,8 @@ func TestDSLSchema_SchemaFileIsCurrent(t *testing.T) {
 func TestDSLSchema_ShippedVirtualToolConfigs(t *testing.T) {
 	resourceDir := filepath.Join(repoRoot(t), "pkg", "generator", "skills", "virtual-tool-creator", "resources")
 	for _, name := range []string{
-		"flink-lifecycle-example-config.yaml",
-		"kubernetes-troubleshooting-example-config.yaml",
+		"k8s-flink-diagnosis-example-config.yaml",
+		"k8s-basic-diagnosis-example-config.yaml",
 		"sonarqube-example-config.yaml",
 		"sonatypeiq-example-config.yaml",
 		"sonatypenexus-example-config.yaml",

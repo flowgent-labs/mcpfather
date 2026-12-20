@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	kubernetesToolExample = "kubernetes-troubleshooting-example-config.yaml"
-	flinkLifecycleExample = "flink-lifecycle-example-config.yaml"
+	kubernetesToolExample = "k8s-basic-diagnosis-example-config.yaml"
+	flinkLifecycleExample = "k8s-flink-diagnosis-example-config.yaml"
 	kubernetesFixtureLog  = "MCPFATHER_KUBERNETES_TOOL_FIXTURE_LOG"
 )
 
@@ -138,31 +138,31 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 		input map[string]any
 		want  []kubernetesInvocation
 	}{
-		{"k8s_workloads", nil, []kubernetesInvocation{kube("workloads", "get", "deployments.apps,statefulsets.apps,pods", "-o", "wide")}},
-		{"k8s_pod_logs", map[string]any{"namespace": "flink", "pod": "stream-jobmanager-0", "container": "flink-main-container", "previous": true}, []kubernetesInvocation{
+		{"k8s_basic_workloads", nil, []kubernetesInvocation{kube("workloads", "get", "deployments.apps,statefulsets.apps,pods", "-o", "wide")}},
+		{"k8s_basic_pod_logs", map[string]any{"namespace": "flink", "pod": "stream-jobmanager-0", "container": "flink-main-container", "previous": true}, []kubernetesInvocation{
 			kube("flink", "logs", "pod/stream-jobmanager-0", "--container=flink-main-container", "--previous=true", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
 		}},
-		{"k8s_pod_logs", map[string]any{"pod": "pod-1"}, []kubernetesInvocation{
+		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1"}, []kubernetesInvocation{
 			kube("workloads", "logs", "pod/pod-1", "--container=", "--previous=false", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
 		}},
-		{"k8s_recent_events", map[string]any{"namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "events", "--sort-by=.metadata.creationTimestamp")}},
-		{"k8s_ingresses", nil, []kubernetesInvocation{kube("workloads", "get", "ingresses.networking.k8s.io", "-o", "wide")}},
-		{"k8s_describe_ingress", map[string]any{"name": "api.main"}, []kubernetesInvocation{kube("workloads", "describe", "ingresses.networking.k8s.io/api.main")}},
-		{"k8s_service_endpoints", map[string]any{"name": "api", "namespace": "flink"}, []kubernetesInvocation{
+		{"k8s_basic_recent_events", map[string]any{"namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "events", "--sort-by=.metadata.creationTimestamp")}},
+		{"k8s_basic_ingresses", nil, []kubernetesInvocation{kube("workloads", "get", "ingresses.networking.k8s.io", "-o", "wide")}},
+		{"k8s_basic_describe_ingress", map[string]any{"name": "api.main"}, []kubernetesInvocation{kube("workloads", "describe", "ingresses.networking.k8s.io/api.main")}},
+		{"k8s_basic_service_endpoints", map[string]any{"name": "api", "namespace": "flink"}, []kubernetesInvocation{
 			kube("flink", "get", "service/api", "-o", "json"),
 			kube("flink", "get", "endpointslices.discovery.k8s.io", "--selector=kubernetes.io/service-name=api", "-o", "json"),
 		}},
-		{"k8s_configmap_keys", map[string]any{"name": "settings", "namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "configmap/settings", "-o", "json")}},
-		{"k8s_dns_lookup", map[string]any{"name": "api", "namespace": "flink", "pod": "unlisted-pod", "command": "unlisted-command"}, []kubernetesInvocation{probe("nslookup", "api.flink.svc.cluster.local.")}},
-		{"k8s_dns_resolver_config", map[string]any{"pod": "unlisted-pod", "path": "/etc/passwd"}, []kubernetesInvocation{probe("cat", "/etc/resolv.conf")}},
-		{"k8s_gateway_routes", nil, []kubernetesInvocation{kube("workloads", "get", "gateways.gateway.networking.k8s.io,httproutes.gateway.networking.k8s.io", "-o", "wide")}},
-		{"envoy_proxy_routes", map[string]any{"pod": "unlisted-pod"}, []kubernetesInvocation{{
+		{"k8s_basic_configmap_keys", map[string]any{"name": "settings", "namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "configmap/settings", "-o", "json")}},
+		{"k8s_basic_dns_lookup", map[string]any{"name": "api", "namespace": "flink", "pod": "unlisted-pod", "command": "unlisted-command"}, []kubernetesInvocation{probe("nslookup", "api.flink.svc.cluster.local.")}},
+		{"k8s_basic_dns_resolver_config", map[string]any{"pod": "unlisted-pod", "path": "/etc/passwd"}, []kubernetesInvocation{probe("cat", "/etc/resolv.conf")}},
+		{"k8s_basic_gateway_routes", nil, []kubernetesInvocation{kube("workloads", "get", "gateways.gateway.networking.k8s.io,httproutes.gateway.networking.k8s.io", "-o", "wide")}},
+		{"k8s_basic_envoy_proxy_routes", map[string]any{"pod": "unlisted-pod"}, []kubernetesInvocation{{
 			Args:       []string{"egctl", "config", "envoy-proxy", "route", "--namespace=envoy-gateway-system", "envoy-proxy-example-0"},
 			Kubeconfig: "/etc/mcpfather/kube-envoy-diagnostics.conf",
 		}}},
-		{"flink_deployments", nil, []kubernetesInvocation{kube("flink", "get", "flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org", "-o", "wide")}},
-		{"flink_describe_deployment", map[string]any{"name": "stream"}, []kubernetesInvocation{kube("flink", "describe", "flinkdeployments.flink.apache.org/stream")}},
-		{"flink_operator_logs", nil, []kubernetesInvocation{kube("flink-operator", "logs", "deployment/flink-kubernetes-operator", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true")}},
+		{"k8s_basic_flink_deployments", nil, []kubernetesInvocation{kube("flink", "get", "flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org", "-o", "wide")}},
+		{"k8s_basic_flink_describe_deployment", map[string]any{"name": "stream"}, []kubernetesInvocation{kube("flink", "describe", "flinkdeployments.flink.apache.org/stream")}},
+		{"k8s_basic_flink_operator_logs", nil, []kubernetesInvocation{kube("flink-operator", "logs", "deployment/flink-kubernetes-operator", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tools, trace := kubernetesFixtureTools(t, loadKubernetesTools(t, kubernetesToolExample))
@@ -178,13 +178,13 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 				t.Fatalf("CLI invocations = %#v, want %#v", got, tc.want)
 			}
 			switch tc.name {
-			case "k8s_service_endpoints":
+			case "k8s_basic_service_endpoints":
 				data := mustJSON(t, result.Content[0].Text)
 				slicesResult := data["endpoint_slices"].(map[string]any)["stdout"].(map[string]any)
 				if len(slicesResult["items"].([]any)) != 1 || !strings.Contains(result.Content[0].Text, "10.0.0.42") {
 					t.Fatalf("EndpointSlice output: %s", result.Content[0].Text)
 				}
-			case "k8s_configmap_keys":
+			case "k8s_basic_configmap_keys":
 				assertJSONEqual(t, []byte(`{"exit_code":0,"stderr":"","truncated":false,"name":"settings","resource_version":"42","data_keys":["logging"],"binary_data_keys":["bundle"]}`), result.Content[0].Text)
 			}
 		})
@@ -197,16 +197,16 @@ func TestScenario_KubernetesTroubleshootingRejectsUnsafeInputs(t *testing.T) {
 		name  string
 		input map[string]any
 	}{
-		{"k8s_workloads", map[string]any{"namespace": "kube-system"}},
-		{"k8s_pod_logs", map[string]any{"pod": "--all-pods"}},
-		{"k8s_pod_logs", map[string]any{"pod": "pod-1", "container": "--follow"}},
-		{"k8s_pod_logs", map[string]any{"pod": "pod-1", "previous": "true"}},
-		{"k8s_dns_lookup", map[string]any{"name": "another.namespace"}},
-		{"k8s_dns_lookup", map[string]any{"name": "api", "namespace": "default"}},
-		{"k8s_service_endpoints", map[string]any{"name": "api,app=other"}},
-		{"k8s_describe_ingress", map[string]any{"name": "service/other"}},
-		{"k8s_configmap_keys", map[string]any{"name": "settings\n--all-namespaces"}},
-		{"flink_describe_deployment", map[string]any{"name": "-f"}},
+		{"k8s_basic_workloads", map[string]any{"namespace": "kube-system"}},
+		{"k8s_basic_pod_logs", map[string]any{"pod": "--all-pods"}},
+		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "container": "--follow"}},
+		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "previous": "true"}},
+		{"k8s_basic_dns_lookup", map[string]any{"name": "another.namespace"}},
+		{"k8s_basic_dns_lookup", map[string]any{"name": "api", "namespace": "default"}},
+		{"k8s_basic_service_endpoints", map[string]any{"name": "api,app=other"}},
+		{"k8s_basic_describe_ingress", map[string]any{"name": "service/other"}},
+		{"k8s_basic_configmap_keys", map[string]any{"name": "settings\n--all-namespaces"}},
+		{"k8s_basic_flink_describe_deployment", map[string]any{"name": "-f"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := tools[tc.name].Handler(t.Context(), tc.input); err == nil {
@@ -234,7 +234,7 @@ func TestScenario_FlinkLifecycleTools(t *testing.T) {
 		}
 		tools, trace := kubernetesFixtureTools(t, cfg)
 		for _, operation := range []string{"apply", "delete"} {
-			tool := tools["flink_"+operation+"_deployment"]
+			tool := tools["k8s_flink_"+operation+"_deployment"]
 			if tool.Handler == nil || tool.Annotations["readOnlyHint"] != false || tool.Annotations["destructiveHint"] != true {
 				t.Fatalf("unexpected registration for %s: %#v", operation, tool.Annotations)
 			}

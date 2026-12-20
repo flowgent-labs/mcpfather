@@ -1,6 +1,6 @@
 # Configure the dedicated kubeconfig files and fixed targets for your cluster.
 virtual_tools:
-  - name: k8s_workloads
+  - name: k8s_basic_workloads
     description: List Deployments, StatefulSets and Pods in an approved namespace.
     annotations: &read_only {readOnlyHint: true}
     input_schema: &namespace_input
@@ -27,7 +27,7 @@ virtual_tools:
         kind: return
         spec: {from: $result}
 
-  - name: k8s_pod_logs
+  - name: k8s_basic_pod_logs
     description: Read up to 200 recent log lines for a Pod container, including previous logs after a restart.
     annotations: *read_only
     input_schema:
@@ -71,7 +71,7 @@ virtual_tools:
             - --timestamps=true
       - *return_result
 
-  - name: k8s_recent_events
+  - name: k8s_basic_recent_events
     description: List events in an approved namespace in creation order.
     annotations: *read_only
     input_schema: *namespace_input
@@ -86,7 +86,7 @@ virtual_tools:
           args: [*namespace_arg, *request_timeout, get, events, --sort-by=.metadata.creationTimestamp]
       - *return_result
 
-  - name: k8s_ingresses
+  - name: k8s_basic_ingresses
     description: List Ingress rules and assigned addresses in an approved namespace.
     annotations: *read_only
     input_schema: *namespace_input
@@ -101,7 +101,7 @@ virtual_tools:
           args: [*namespace_arg, *request_timeout, get, ingresses.networking.k8s.io, -o, wide]
       - *return_result
 
-  - name: k8s_describe_ingress
+  - name: k8s_basic_describe_ingress
     description: Describe a specific Ingress, including backends and events.
     annotations: *read_only
     input_schema: &named_namespace_input
@@ -131,7 +131,7 @@ virtual_tools:
           args: [*namespace_arg, *request_timeout, describe, 'ingresses.networking.k8s.io/{{.name}}']
       - *return_result
 
-  - name: k8s_service_endpoints
+  - name: k8s_basic_service_endpoints
     description: Read a Service and its EndpointSlices, including addresses, ports and readiness.
     annotations: *read_only
     input_schema: &service_input
@@ -174,7 +174,7 @@ virtual_tools:
           vars: {service: $service, slices: $slices}
           expr: '{service: $service, endpoint_slices: $slices}'
 
-  - name: k8s_configmap_keys
+  - name: k8s_basic_configmap_keys
     description: List the keys and resource version of a ConfigMap in an approved namespace.
     annotations: *read_only
     input_schema: *named_namespace_input
@@ -202,7 +202,7 @@ virtual_tools:
               }
             else {} end)
 
-  - name: k8s_dns_lookup
+  - name: k8s_basic_dns_lookup
     description: Resolve a Service DNS name from the fixed diagnostics Pod.
     annotations: *read_only
     input_schema: *service_input
@@ -227,7 +227,7 @@ virtual_tools:
             - '{{.name}}.{{.namespace}}.svc.cluster.local.'
       - *return_result
 
-  - name: k8s_dns_resolver_config
+  - name: k8s_basic_dns_resolver_config
     description: Read the resolver settings of the fixed diagnostics Pod.
     annotations: *read_only
     input_schema: &empty_input {type: object, additionalProperties: false}
@@ -241,7 +241,7 @@ virtual_tools:
           args: [*probe_namespace, *request_timeout, exec, *probe_pod, *probe_container, --pod-running-timeout=5s, --, cat, /etc/resolv.conf]
       - *return_result
 
-  - name: k8s_gateway_routes
+  - name: k8s_basic_gateway_routes
     description: List Gateway API Gateways and HTTPRoutes in an approved namespace.
     annotations: *read_only
     input_schema: *namespace_input
@@ -256,7 +256,7 @@ virtual_tools:
           args: [*namespace_arg, *request_timeout, get, 'gateways.gateway.networking.k8s.io,httproutes.gateway.networking.k8s.io', -o, wide]
       - *return_result
 
-  - name: envoy_proxy_routes
+  - name: k8s_basic_envoy_proxy_routes
     description: Read the active Envoy xDS routes from the configured Envoy Gateway Proxy Pod.
     annotations: *read_only
     input_schema: *empty_input
@@ -271,7 +271,7 @@ virtual_tools:
           args: [config, envoy-proxy, route, --namespace=envoy-gateway-system, envoy-proxy-example-0]
       - *return_result
 
-  - name: flink_deployments
+  - name: k8s_basic_flink_deployments
     description: List FlinkDeployment and FlinkSessionJob resources in the flink namespace.
     annotations: *read_only
     input_schema: *empty_input
@@ -285,7 +285,7 @@ virtual_tools:
           args: [&flink '--namespace=flink', *request_timeout, get, 'flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org', -o, wide]
       - *return_result
 
-  - name: flink_describe_deployment
+  - name: k8s_basic_flink_describe_deployment
     description: Describe a FlinkDeployment, including reconciliation and job status.
     annotations: *read_only
     input_schema:
@@ -305,7 +305,7 @@ virtual_tools:
           args: [*flink, *request_timeout, describe, 'flinkdeployments.flink.apache.org/{{.name}}']
       - *return_result
 
-  - name: flink_operator_logs
+  - name: k8s_basic_flink_operator_logs
     description: Read recent logs from the configured Flink Kubernetes Operator Deployment.
     annotations: *read_only
     input_schema: *empty_input

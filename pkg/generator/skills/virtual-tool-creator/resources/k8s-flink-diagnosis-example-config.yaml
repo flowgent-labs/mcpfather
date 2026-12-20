@@ -1,7 +1,7 @@
 # Install the reviewed FlinkDeployment manifest and enable each operation explicitly.
 # The dedicated kubeconfig must grant write access only to the intended Flink resources.
 virtual_tools:
-  - name: flink_apply_deployment
+  - name: k8s_flink_apply_deployment
     description: Apply the reviewed FlinkDeployment manifest in the flink namespace.
     enabled: false
     annotations: &mutating {readOnlyHint: false, destructiveHint: true}
@@ -23,7 +23,7 @@ virtual_tools:
         kind: return
         spec: {from: $result}
 
-  - name: flink_delete_deployment
+  - name: k8s_flink_delete_deployment
     description: Request deletion of the resources in the fixed FlinkDeployment manifest.
     enabled: false
     annotations: *mutating
