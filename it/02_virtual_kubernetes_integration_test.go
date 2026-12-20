@@ -145,6 +145,9 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1"}, []kubernetesInvocation{
 			kube("workloads", "logs", "pod/pod-1", "--container=", "--previous=false", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
 		}},
+		{"k8s_basic_pod_logs", map[string]any{"deployment": "api", "start_time": "2026-12-20T01:02:03Z", "tail_lines": 40}, []kubernetesInvocation{
+			kube("workloads", "logs", "deployment/api", "--container=", "--previous=false", "--since-time=2026-12-20T01:02:03Z", "--tail=40", "--limit-bytes=1048576", "--timestamps=true"),
+		}},
 		{"k8s_basic_recent_events", map[string]any{"namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "events", "--sort-by=.metadata.creationTimestamp")}},
 		{"k8s_basic_ingresses", nil, []kubernetesInvocation{kube("workloads", "get", "ingresses.networking.k8s.io", "-o", "wide")}},
 		{"k8s_basic_describe_ingress", map[string]any{"name": "api.main"}, []kubernetesInvocation{kube("workloads", "describe", "ingresses.networking.k8s.io/api.main")}},
@@ -163,6 +166,9 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 		{"k8s_basic_flink_deployments", nil, []kubernetesInvocation{kube("flink", "get", "flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org", "-o", "wide")}},
 		{"k8s_basic_flink_describe_deployment", map[string]any{"name": "stream"}, []kubernetesInvocation{kube("flink", "describe", "flinkdeployments.flink.apache.org/stream")}},
 		{"k8s_basic_flink_operator_logs", nil, []kubernetesInvocation{kube("flink-operator", "logs", "deployment/flink-kubernetes-operator", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true")}},
+		{"k8s_basic_flink_operator_logs", map[string]any{"lookback_minutes": 90}, []kubernetesInvocation{
+			kube("flink-operator", "logs", "deployment/flink-kubernetes-operator", "--since=90m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tools, trace := kubernetesFixtureTools(t, loadKubernetesTools(t, kubernetesToolExample))
@@ -201,6 +207,11 @@ func TestScenario_KubernetesTroubleshootingRejectsUnsafeInputs(t *testing.T) {
 		{"k8s_basic_pod_logs", map[string]any{"pod": "--all-pods"}},
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "container": "--follow"}},
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "previous": "true"}},
+		{"k8s_basic_pod_logs", nil},
+		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "deployment": "api"}},
+		{"k8s_basic_pod_logs", map[string]any{"deployment": "jobs/api"}},
+		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "start_time": "--follow"}},
+		{"k8s_basic_flink_operator_logs", map[string]any{"tail_lines": -1}},
 		{"k8s_basic_dns_lookup", map[string]any{"name": "another.namespace"}},
 		{"k8s_basic_dns_lookup", map[string]any{"name": "api", "namespace": "default"}},
 		{"k8s_basic_service_endpoints", map[string]any{"name": "api,app=other"}},

@@ -28,16 +28,22 @@ virtual_tools:
         spec: {from: $result}
 
   - name: k8s_basic_pod_logs
-    description: Read up to 200 recent log lines for a Pod container, including previous logs after a restart.
+    description: Read container logs from a named Pod or a Pod selected by Deployment.
     annotations: *read_only
     input_schema:
       type: object
-      required: [pod]
+      oneOf:
+        - required: [pod]
+        - required: [deployment]
       properties:
         namespace: *namespace
         pod: &resource_name {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'}
+        deployment: *resource_name
         container: {type: string, default: '', maxLength: 63, pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$'}
         previous: {type: boolean, default: false}
+        lookback_minutes: &log_lookback {type: integer, minimum: 1, default: 30}
+        start_time: &log_start {type: string, description: UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) that overrides lookback_minutes.}
+        tail_lines: &log_tail {type: integer, minimum: 1, default: 200}
       additionalProperties: false
     pipeline:
       - *validate_namespace
@@ -46,12 +52,32 @@ virtual_tools:
         spec:
           from: $input
           expr: |
-            if (.pod | type == "string" and length <= 253 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))
-              and (.container | type == "string" and length <= 63 and test("^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$"))
-              and (.previous | type == "boolean")
-            then {pod, container, previous}
-            else error("invalid pod, container, or previous flag")
-            end
+            if (.pod == null) == (.deployment == null) then error("provide exactly one of pod or deployment") else . end
+            | (.pod // .deployment) as $name
+            | if ($name | type == "string" and length <= 253 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))
+                and (.container | type == "string" and length <= 63 and test("^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$"))
+                and (.previous | type == "boolean")
+              then {target: ((if .pod then "pod/" else "deployment/" end) + $name), container, previous}
+              else error("invalid log target, container, or previous flag")
+              end
+      - &log_window
+        id: log_window
+        kind: jq
+        spec:
+          from: $input
+          expr: |
+            def positive_integer: type == "number" and . >= 1 and floor == .;
+            if (.lookback_minutes | positive_integer) and (.tail_lines | positive_integer)
+            then {
+              tail_lines,
+              since_arg: (
+                if .start_time == null then "--since=\(.lookback_minutes)m"
+                elif (.start_time | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+                then "--since-time=" + (.start_time | fromdateiso8601 | todateiso8601)
+                else error("start_time must be a UTC timestamp in YYYY-MM-DDTHH:MM:SSZ format") end
+              )
+            }
+            else error("lookback_minutes and tail_lines must be positive integers") end
       - id: result
         kind: command
         spec:
@@ -62,11 +88,11 @@ virtual_tools:
             - *namespace_arg
             - *request_timeout
             - logs
-            - 'pod/{{.log_target.pod}}'
+            - '{{.log_target.target}}'
             - '--container={{.log_target.container}}'
             - '--previous={{.log_target.previous}}'
-            - --since=30m
-            - --tail=200
+            - &log_since_arg '{{.log_window.since_arg}}'
+            - &log_tail_arg '--tail={{.log_window.tail_lines}}'
             - --limit-bytes=1048576
             - --timestamps=true
       - *return_result
@@ -308,8 +334,15 @@ virtual_tools:
   - name: k8s_basic_flink_operator_logs
     description: Read recent logs from the configured Flink Kubernetes Operator Deployment.
     annotations: *read_only
-    input_schema: *empty_input
+    input_schema:
+      type: object
+      properties:
+        lookback_minutes: *log_lookback
+        start_time: *log_start
+        tail_lines: *log_tail
+      additionalProperties: false
     pipeline:
+      - *log_window
       - id: result
         kind: command
         spec:
@@ -321,8 +354,8 @@ virtual_tools:
             - *request_timeout
             - logs
             - deployment/flink-kubernetes-operator
-            - --since=30m
-            - --tail=200
+            - *log_since_arg
+            - *log_tail_arg
             - --limit-bytes=1048576
             - --timestamps=true
       - *return_result
