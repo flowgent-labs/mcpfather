@@ -124,18 +124,22 @@ func detectCluster(t *testing.T) (clusterType, string) {
 func deployPrereqsOK(t *testing.T) (_kubectl, helm, docker string) {
 	t.Helper()
 	configureK3sKubeconfigFallback()
+	unavailable := t.Skipf
+	if os.Getenv("MCPFATHER_TEST_REQUIRE_DEPLOY") == "1" {
+		unavailable = t.Fatalf
+	}
 
 	kubectlPath, err := exec.LookPath("kubectl")
 	if err != nil {
-		t.Skipf("kubectl not found in PATH — skipping deploy test")
+		unavailable("kubectl not found in PATH")
 	}
 	helm, err = exec.LookPath("helm")
 	if err != nil {
-		t.Skipf("helm not found in PATH — skipping deploy test")
+		unavailable("helm not found in PATH")
 	}
 	docker, err = exec.LookPath("docker")
 	if err != nil {
-		t.Skipf("docker not found in PATH — skipping deploy test")
+		unavailable("docker not found in PATH")
 	}
 
 	// Check cluster connectivity via default kubeconfig (~/.kube/config).
@@ -151,13 +155,13 @@ func deployPrereqsOK(t *testing.T) (_kubectl, helm, docker string) {
 	k3sCfg := "/etc/rancher/k3s/k3s.yaml"
 	if _, statErr := os.Stat(k3sCfg); statErr == nil {
 		home, _ := os.UserHomeDir()
-		t.Skipf("k3s kubeconfig found at %s but not accessible.\n"+
+		unavailable("k3s kubeconfig found at %s but not accessible.\n"+
 			"Fix:  mkdir -p %s/.kube && sudo cp %s %s/.kube/config && chmod 600 %s/.kube/config\n"+
 			"(kubectl error was: %v\n%s)",
 			k3sCfg, home, k3sCfg, home, home, err, errStr)
 	}
 
-	t.Skipf("kubectl cannot reach cluster: %v\n%s\n"+
+	unavailable("kubectl cannot reach cluster: %v\n%s\n"+
 		"Ensure a Kubernetes cluster is running and kubectl is configured correctly.\n"+
 		"Check:  kubectl cluster-info  and  ls -la ~/.kube/config",
 		err, out)
@@ -275,6 +279,9 @@ func deployBuildImage(t *testing.T, docker, projectDir string) string {
 	}
 
 	buildArgs := []string{"build", "--network", "host", "-t", imageTag, "-f", dockerfile}
+	if image := os.Getenv("MCPFATHER_TEST_GO_BUILDER_IMAGE"); image != "" {
+		buildArgs = append(buildArgs, "--build-arg", "GO_BUILDER_IMAGE="+image)
+	}
 	if proxyURL, _ := testProxyEnv(t); proxyURL != "" {
 		for _, key := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
 			buildArgs = append(buildArgs, "--build-arg", key+"="+proxyURL)
@@ -557,10 +564,15 @@ func TestDeploy_FullE2E(t *testing.T) {
 	bootstrapKubernetesSecret(t, chartDir, ns,
 		"MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=deploy-test-token\n"+
 			"MCP__UPSTREAM__DEFAULT__AUTH__STATIC__COOKIE_TOKEN=session=deploy-test-cookie\n")
+	chart := chartDir
+	if packaged := os.Getenv("MCPFATHER_TEST_HELM_CHART"); packaged != "" {
+		chart = packaged
+	}
 	releaseName := binName
 	args := []string{
-		"install", releaseName, chartDir,
+		"install", releaseName, chart,
 		"-n", ns,
+		"--set-string", fmt.Sprintf("secret.kubernetes.secretName=%s-mcp-secret", binName),
 		"--set", fmt.Sprintf("fullnameOverride=%s", k8sFullname),
 		"--set", fmt.Sprintf("nameOverride=%s", k8sFullname),
 		"--set", fmt.Sprintf("image.repository=%s", imageRepo),

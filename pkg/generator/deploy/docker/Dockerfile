@@ -1,5 +1,6 @@
 # ---- Build Stage ----
-FROM registry.cn-shenzhen.aliyuncs.com/wl4g/golang:1.26-alpine AS builder
+ARG GO_BUILDER_IMAGE=registry.cn-shenzhen.aliyuncs.com/wl4g/golang:1.26-alpine
+FROM --platform=$BUILDPLATFORM ${GO_BUILDER_IMAGE} AS builder
 
 WORKDIR /build
 
@@ -10,6 +11,7 @@ ARG GONOSUMDB
 COPY . .
 
 ARG BUILD_TAGS=
+ARG TARGETARCH
 ARG VERSION=dev
 ARG GIT_COMMIT=unknown
 ARG BUILD_DATE=unknown
@@ -17,7 +19,7 @@ ARG BUILD_DATE=unknown
 RUN if [ -n "${GOPROXY}" ]; then go env -w GOPROXY="${GOPROXY}"; fi && \
     if [ -n "${GONOSUMDB}" ]; then go env -w GONOSUMDB="${GONOSUMDB}"; fi && \
     go mod tidy && \
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
     go build -tags "${BUILD_TAGS}" -trimpath -ldflags="-s -w -X main.versionStr=${VERSION} -X main.gitCommit=${GIT_COMMIT} -X main.buildDate=${BUILD_DATE}" -o /build/server .
 
 # ---- Runtime Stage ----

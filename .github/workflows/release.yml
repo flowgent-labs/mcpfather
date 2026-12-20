@@ -1,235 +1,236 @@
-# Release workflow — triggered when code lands on main.
-#
-# Event matrix:
-#   pull_request:closed + merged → PR title drives semver bump + release notes
-#   push:main                     → commit message drives semver bump (squash merge
-#                                   message = PR title; regular merge = second line)
-#
-# Dual trigger rationale:
-#   - pull_request:closed is the canonical "PR merged" signal with rich PR metadata
-#     (title, body, html_url).
-#   - push:main ensures the release run appears on the main-branch commit status
-#     (green check / red cross / yellow dot).  pull_request events only show on the
-#     PR page, not on the branch.
-#
-# Concurrency: same ref serialises runs so the two events for a single merge don't
-# race.  If the tag already exists the second arrival is a no-op.
-#
-# Job DAG:
-#   release (bump + tag, outputs new_tag)
-#      ├─ build-binaries (checkout tag, make build-all)
-#      │    └─ upload-release (GitHub Release + binaries)
-#      └─ build-image (checkout tag, docker build + push to ghcr.io)
-#
-#   build-binaries and build-image run in parallel; build-image pushes directly.
-#   upload-release runs after build-binaries (needs the built artifacts).
-
 name: Release
 
 on:
   pull_request:
     branches: [main]
     types: [closed]
-  push:
-    branches: [main]
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: mcpfather-release
+  queue: max
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  release:
-    # For pull_request events, only proceed if the PR was actually merged (not
-    # just closed).  For push events, all pushes to main are candidates.
-    if: |
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == true) ||
-      (github.event_name == 'push')
+  publish:
+    name: Promote tested artifacts
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    outputs:
-      new_tag: ${{ steps.bump.outputs.new_tag }}
+    timeout-minutes: 25
     permissions:
+      actions: read
       contents: write
+      packages: write
+    env:
+      GOPROXY: https://proxy.golang.org,direct
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Determine version bump
-        id: bump
+      - name: Determine release version
+        id: version
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          # Resolve the effective commit/PR title for semver detection.
-          # On pull_request events github.event.pull_request.title is available.
-          # On push events we check the commit message:
-          #   - Merge commit (has second parent): use HEAD^2 (the PR branch tip)
-          #     whose first line IS the original PR title (e.g. "feat: add foo").
-          #   - Squash/rebase/direct push: use HEAD's message directly.
-          if [ "${{ github.event_name }}" = "push" ]; then
-            if git rev-parse HEAD^2 >/dev/null 2>&1; then
-              # HEAD is a merge commit → use the feature-branch tip's subject.
-              COMMIT_MSG=$(git log -1 --format=%s HEAD^2)
-            else
-              # Squash/rebase merge or direct push → first line is the message.
-              COMMIT_MSG="${{ github.event.head_commit.message }}"
-              COMMIT_MSG=$(echo "${COMMIT_MSG}" | head -1)
-            fi
-          else
-            COMMIT_MSG="${{ github.event.pull_request.title }}"
-          fi
-
-          SHOULD_RELEASE=false
-          BUMP_LEVEL=""
-          if echo "${COMMIT_MSG}" | grep -qiE "^refactor:"; then
-            SHOULD_RELEASE=true
-            BUMP_LEVEL="major"
-          elif echo "${COMMIT_MSG}" | grep -qiE "^feat:"; then
-            SHOULD_RELEASE=true
-            BUMP_LEVEL="minor"
-          elif echo "${COMMIT_MSG}" | grep -qiE "^fix:"; then
-            SHOULD_RELEASE=true
-            BUMP_LEVEL="patch"
-          fi
-
-          if [ "${SHOULD_RELEASE}" != "true" ]; then
-            echo "Commit type does not trigger a release (only feat:, fix:, refactor:). Skipping."
-            echo "should_release=false" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # Get highest semver tag (not most recent by date — that can regress)
-          LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname 2>/dev/null | head -1)
-          if [ -z "${LATEST_TAG}" ]; then LATEST_TAG="v0.0.0"; fi
-          echo "Latest tag: ${LATEST_TAG}"
-
-          # Parse semver
-          MAJOR=$(echo "${LATEST_TAG}" | sed 's/v//' | cut -d. -f1)
-          MINOR=$(echo "${LATEST_TAG}" | sed 's/v//' | cut -d. -f2)
-          PATCH=$(echo "${LATEST_TAG}" | sed 's/v//' | cut -d. -f3)
-
-          case "${BUMP_LEVEL}" in
-            major)
-              MAJOR=$((MAJOR + 1))
-              MINOR=0
-              PATCH=0
-              ;;
-            minor)
-              MINOR=$((MINOR + 1))
-              PATCH=0
-              ;;
-            patch)
-              PATCH=$((PATCH + 1))
-              ;;
+          case "${PR_TITLE%%:*}" in
+            refactor|refactor\(*\)) bump=major ;;
+            feat|feat\(*\)) bump=minor ;;
+            fix|fix\(*\)) bump=patch ;;
+            *) echo 'PR title does not request a release.'; exit 0 ;;
           esac
-          echo "Bump: ${BUMP_LEVEL} (${COMMIT_MSG})"
+          [[ "$PR_TITLE" == *:* ]] || exit 0
 
-          NEW_TAG="v${MAJOR}.${MINOR}.${PATCH}"
-          echo "New tag: ${NEW_TAG}"
-          echo "should_release=true" >> $GITHUB_OUTPUT
-          echo "new_tag=${NEW_TAG}" >> $GITHUB_OUTPUT
-
-      - name: Create Git Tag
-        if: steps.bump.outputs.should_release == 'true'
-        run: |
-          if git rev-parse "${{ steps.bump.outputs.new_tag }}" >/dev/null 2>&1; then
-            echo "Tag ${{ steps.bump.outputs.new_tag }} already exists, skipping release."
-            echo "new_tag=" >> $GITHUB_OUTPUT
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git tag -a "${{ steps.bump.outputs.new_tag }}" -m "Release ${{ steps.bump.outputs.new_tag }}"
-            git push origin "${{ steps.bump.outputs.new_tag }}"
+          stable_tag() {
+            git tag "$@" --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }'
+          }
+          tag=$(stable_tag --points-at HEAD)
+          if [[ -z $tag ]]; then
+            latest=$(stable_tag --list)
+            latest=${latest:-v0.0.0}
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            case "$bump" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              patch) patch=$((patch + 1)) ;;
+            esac
+            tag="v${major}.${minor}.${patch}"
           fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
-  build-binaries:
-    needs: release
-    if: needs.release.outputs.new_tag != ''
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout tag
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release.outputs.new_tag }}
+      - name: Verify and download artifacts from successful PR CI
+        if: steps.version.outputs.tag != ''
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]]; then
+            echo '::error::Release requires CI artifacts from a branch in this repository.'
+            exit 1
+          fi
+          run=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=100 \
+            --jq '.workflow_runs | max_by(.run_number) | select(.status == "completed" and .conclusion == "success") | [.id,.run_attempt] | @tsv')
+          if [[ -z $run ]]; then
+            echo '::error::The latest CI run for the merged PR head did not succeed.'
+            exit 1
+          fi
+          read -r run_id attempt <<< "$run"
+          gh run download "$run_id" --name "preview-pr${PR_NUMBER}-${attempt}" --dir dist/preview
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+          provenance=dist/preview/provenance.json
+          tree=$(git rev-parse 'HEAD^{tree}')
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" --arg head "$HEAD_SHA" \
+            --arg tree "$tree" --arg image "$image" --arg run "${run_id}.${attempt}" '
+            .repo == $repo and .pr == $pr and .head == $head and .tree == $tree and .image == $image and
+            (.dirty_tag == ("dirty-pr" + ($pr|tostring) + "-" + $head[0:8] + "-" + $run)) and
+            (.generator_digest | test("^sha256:[0-9a-f]{64}$")) and
+            (.server_digest | test("^sha256:[0-9a-f]{64}$")) and
+            (.chart_version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-dirty\\.[a-z0-9.]+$")) and
+            (.chart_sha256 | test("^[0-9a-f]{64}$"))' "$provenance" >/dev/null || {
+              echo '::error::Preview metadata does not match the merged tree. Update the PR against main and rerun CI before merging.'
+              exit 1
+            }
+          chart="dist/preview/mcpfather-example-$(jq -r .chart_version "$provenance").tgz"
+          printf '%s  %s\n' "$(jq -r .chart_sha256 "$provenance")" "$chart" | sha256sum --check --status
+          echo "chart=${chart}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        if: steps.version.outputs.tag != ''
         with:
           go-version-file: go.mod
 
-      - name: Build Cross-Platform Binaries
-        run: make build-all
+      - name: Build release CLI binaries
+        if: steps.version.outputs.tag != ''
+        env:
+          VERSION: ${{ steps.version.outputs.tag }}
+        run: make build-all VERSION="$VERSION"
 
-      - name: Upload Binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries
-          path: bin/mcpfather-*
+      - uses: docker/setup-buildx-action@v3
+        if: steps.version.outputs.tag != ''
 
-  build-image:
-    needs: release
-    if: needs.release.outputs.new_tag != ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout tag
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release.outputs.new_tag }}
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v3
+        if: steps.version.outputs.tag != ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+      - name: Promote tested image manifests
+        if: steps.version.outputs.tag != ''
+        env:
+          VERSION: ${{ steps.version.outputs.tag }}
+          RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          provenance=dist/preview/provenance.json
+          image=$(jq -r .image "$provenance")
+          promote() {
+            local repo=$1 digest=$2
+            local source="${repo}@${digest}" target="${repo}:${VERSION}"
+            docker buildx imagetools inspect "$source" --raw > source-index.json
+            if ! docker buildx imagetools inspect "$target" --raw > release-index.json 2>inspect-error; then
+              if ! grep -Eqi 'not found|manifest unknown|name unknown' inspect-error; then
+                cat inspect-error >&2
+                return 1
+              fi
+              docker buildx imagetools create \
+                --annotation "index:org.opencontainers.image.version=${VERSION}" \
+                --annotation "index:org.opencontainers.image.revision=${RELEASE_SHA}" \
+                --tag "$target" "$source"
+              docker buildx imagetools inspect "$target" --raw > release-index.json
+            fi
+            jq -e --arg version "$VERSION" --arg revision "$RELEASE_SHA" '
+              .annotations["org.opencontainers.image.version"] == $version and
+              .annotations["org.opencontainers.image.revision"] == $revision and
+              ([.manifests[].platform | select(.os == "linux") | .architecture] | contains(["amd64", "arm64"]))' \
+              release-index.json
+            diff <(jq -S '.manifests | sort_by(.digest)' source-index.json) \
+                 <(jq -S '.manifests | sort_by(.digest)' release-index.json)
+          }
+          promote "$image" "$(jq -r .generator_digest "$provenance")"
+          promote "${image}-example" "$(jq -r .server_digest "$provenance")"
+
+      - uses: azure/setup-helm@v4
+        if: steps.version.outputs.tag != ''
         with:
-          context: .
-          push: true
-          tags: |
-            ghcr.io/flowgent-labs/mcpfather:${{ needs.release.outputs.new_tag }}
-            ghcr.io/flowgent-labs/mcpfather:latest
-          platforms: linux/amd64,linux/arm64
+          version: v3.17.0
 
-  upload-release:
-    needs: [release, build-binaries]
-    if: needs.release.outputs.new_tag != ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download Binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: binaries
-          path: bin/
+      - name: Promote the tested Helm chart
+        if: steps.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHART: ${{ steps.preview.outputs.chart }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          registry="oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          mkdir -p dist/tested dist/release dist/published
+          tar -xzf "$CHART" -C dist/tested
+          if helm pull "${registry}/mcpfather-example" --version "$VERSION" --destination dist/release 2>pull-error; then
+            echo "Verifying the existing chart version ${VERSION}."
+          else
+            if ! grep -Eqi 'not found|manifest unknown|name unknown' pull-error; then
+              cat pull-error >&2
+              exit 1
+            fi
+            helm package dist/tested/mcpfather-example --destination dist/release \
+              --version "$VERSION" --app-version "$TAG"
+            helm push "dist/release/mcpfather-example-${VERSION}.tgz" "$registry"
+          fi
+          package="dist/release/mcpfather-example-${VERSION}.tgz"
+          helm pull "${registry}/mcpfather-example" --version "$VERSION" --destination dist/published
+          cmp "$package" "dist/published/mcpfather-example-${VERSION}.tgz"
+          tar -xzf "$package" -C dist/published
+          diff -r --exclude=Chart.yaml dist/tested/mcpfather-example dist/published/mcpfather-example
+          helm lint "$package"
+          rendered=$(helm template release "$package")
+          grep -F "image: \"ghcr.io/${GITHUB_REPOSITORY,,}-example:${TAG}\"" <<< "$rendered"
 
-      - name: Create GitHub Release
+      - name: Tag the verified merge commit
+        if: steps.version.outputs.tag != ''
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            test "$(git rev-parse "${TAG}^{commit}")" = "$RELEASE_SHA"
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git tag -a "$TAG" "$RELEASE_SHA" -m "Release ${TAG}"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.release.outputs.new_tag }}
-          name: ${{ needs.release.outputs.new_tag }}
-          body: |
-            ## Release ${{ needs.release.outputs.new_tag }}
-
-            ${{ github.event_name == 'pull_request' && format('PR: {0}', github.event.pull_request.html_url) || format('Commit: {0}', github.event.head_commit.url) }}
-
-            ### Changes
-            ${{ github.event_name == 'pull_request' && github.event.pull_request.body || github.event.head_commit.message }}
-
-            ### Binaries
-            Cross-platform binaries built with `make build-all`.
-          files: bin/mcpfather-*
+          tag_name: ${{ steps.version.outputs.tag }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          files: |
+            bin/mcpfather-*
+            dist/release/*.tgz
+
+      - name: Update the latest image tags
+        if: steps.version.outputs.tag != ''
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git fetch --tags
+          latest=$(git tag --list --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
+          if [[ $TAG != "$latest" ]]; then exit 0; fi
+          for image in "ghcr.io/${GITHUB_REPOSITORY,,}" "ghcr.io/${GITHUB_REPOSITORY,,}-example"; do
+            docker buildx imagetools create --tag "${image}:latest" "${image}:${TAG}"
+          done

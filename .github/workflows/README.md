@@ -1,37 +1,23 @@
-# CI/CD Architecture
+# CI and release
 
-Two workflows covering the full lifecycle from PR to release.
+| Event | Workflow | Result |
+| --- | --- | --- |
+| PR opened, updated, or reopened against `main` | `ci.yml` | Build, unit tests, and integration tests. Same-repository PRs also publish and test dirty artifacts. |
+| Scheduled or manual check | `ci.yml` | Build and regression tests. No preview publication. |
+| PR merged into `main` with a `feat:`, `fix:`, or `refactor:` title | `release.yml` | Promote the successful PR's artifacts to GHCR and publish a GitHub Release. Conventional scopes such as `feat(helm):` are supported. |
 
-## Workflows
+## Dirty artifacts
 
-| File | Purpose | Trigger | Jobs |
-|------|---------|---------|------|
-| `ci.yml` | PR validation + daily/weekly regression | `pull_request: opened, synchronize, reopened` + `schedule` | `build-and-test` → `make build` + `make test-ut`; `integration-it` → `make test-it` |
-| `release.yml` | Semver tag, cross-platform binaries, Docker images | `pull_request: closed + merged` + `push: main` | DAG: `release` (bump → tag) → `build-binaries` ∥ `build-images` → `upload-release` |
+Each same-repository PR attempt builds two Linux images for `amd64` and `arm64`: the `mcpfather` generator and the `mcpfather-example` MCP server generated from the integration OpenAPI fixture. The example server has a matching Helm chart at `oci://ghcr.io/flowgent-labs/charts/mcpfather-example`.
 
-## Trigger Matrix
+Preview image tags use `dirty-pr<PR>-<head8>-<run>.<attempt>`. The packaged chart uses a SemVer prerelease suffix and defaults to that preview server image. CI runs the generator image and deploys the exact packaged chart and server image for the authenticated PDF E2E before publishing the chart. The successful run retains the chart and provenance manifest for 30 days. The manifest binds the PR head, tested Git tree, both image digests, and the chart checksum. Fork PRs run the regression suite with read-only permissions. For release promotion, use a maintainer-reviewed branch in this repository so CI can publish its dirty artifacts.
 
-| Event | ci.yml | release.yml | What happens |
-|-------|--------|-------------|--------------|
-| PR opened / new commits pushed | ✅ | — | build + unit tests + integration tests |
-| PR merged to main | — | ✅ | semver bump (feat:/fix:/refactor:) → git tag → cross-compile binaries → docker build & push to ghcr.io → GitHub Release |
-| Direct push to main | — | ✅ | same as merge (commit message parsed for bump level) |
-| Daily 03:07 UTC | ✅ | — | scheduled full test against main |
-| Weekly Mon 08:37 UTC | ✅ | — | same as daily, plus deploy E2E if k8s available |
+## Promotion
 
-## Key Design Decisions
+Merge only after CI succeeds. If the base branch changed, update the PR and rerun CI before merging so the tested and merged trees match. Release requires the latest PR CI run to succeed and verifies the tree and checksum in its artifact. It promotes the tested image manifests and repackages the same chart with the release version. The GitHub Release includes the chart `.tgz` and cross-platform CLI binaries. Existing preview tags are retained for inspection.
 
-**PR merge does NOT run tests.** Tests ran on every push to the PR branch already; re-running on main is redundant and doubles CI spend.
+`refactor:` bumps major, `feat:` bumps minor, and `fix:` bumps patch. Releases are queued and use the merge commit. A push to `main` alone does not publish a release.
 
-**`release.yml` handles both `pull_request:closed+merged` AND `push:main`.** Dual trigger ensures the green check appears on the main-branch commit status. `concurrency: release-${{ github.ref }}` serialises the two events for a single merge so they don't race (second arrival is a no-op).
+## Missing checks
 
-**Semver from commit type, not label.** `refactor:` → major, `feat:` → minor, `fix:` → patch. On squash-merge the original PR title becomes HEAD's message; on merge-commit the feature-branch tip's first line is used.
-
-**Integration tests run in their own job with a longer timeout.** `integration-it` needs Keycloak (OIDC) and a Kubernetes cluster reachable via `kubectl` / `helm` (any compliant distribution — k3s, kubeadm, orbstack, etc.). If neither is available the affected tests skip gracefully rather than failing the build.
-
-## `IN_CN_GFW` Environment Variable
-
-| Value | Behaviour |
-|-------|-----------|
-| `"false"` (CI default) | No Go proxy/CDN — direct network (GitHub Actions has unthrottled access) |
-| `"true"` (local behind GFW) | Routes `go mod download` through `goproxy.cn` inside Docker build; if `HTTPS_PROXY` is set it is used instead |
+Check the workflow's GitHub Actions state. A workflow disabled for inactivity can be enabled with `gh workflow enable ci.yml`. Then push a PR update to run CI for that PR, or use **Run workflow** for a tests-only run.

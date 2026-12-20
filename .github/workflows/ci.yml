@@ -1,34 +1,10 @@
-# CI workflow — triggered on PR lifecycle events (NOT on merge to main).
-#
-# Event matrix:
-#   pull_request (opened, synchronize, reopened) → sticky PR status comment + build + unit + integration tests
-#   schedule (daily/weekly)                       → build + unit + integration tests against main (no comment)
-#
-# Deliberately NOT triggered by:
-#   - push to main (merge commits are handled by release.yml)
-#   - pull_request:closed (merged → release.yml; closed-without-merge is no-op)
-#
-# Concurrency: same PR/branch cancels the previous in-progress run.
-#   group = ci-<pr-number> for PRs, ci-<ref> for scheduled runs.
-#
-# Integration tests (integration-it job):
-#   The IT probe (00_prereqs_test.go, TestMain → autoSetup) auto-installs
-#   kubectl + helm + k3s into ~/.local/mcpfather-it/ (cached via
-#   actions/cache@v4, key: it-tools-${{ runner.os }}-v2) and starts a
-#   lightweight k3s cluster if none is reachable. Deploy E2E tests run real
-#   `helm install` + `kubectl get` assertions against that cluster. OIDC
-#   tests (`TestServer_*`, `TestOIDC*`) auto-start a Keycloak Docker
-#   container (ensureKeycloak). Tests skip gracefully when essential
-#   infrastructure cannot be provisioned (no Docker, no sudo, etc.).
-#
-# IN_CN_GFW controls whether Docker builds route Go module traffic through
-# goproxy.cn (China CDN) — false on CI runners (direct network).
-
 name: Build & Test
 
 on:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
   schedule:
     # Daily build on main branch (03:07 UTC)
     - cron: "7 3 * * *"
@@ -41,11 +17,19 @@ concurrency:
 
 env:
   IN_CN_GFW: "false"
+  GOPROXY: https://proxy.golang.org,direct
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   comment-start:
     name: Report CI start
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -55,7 +39,7 @@ jobs:
       - name: Checkout CI comment script
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
 
@@ -92,7 +76,7 @@ jobs:
   comment-build:
     name: Report build result
     needs: [comment-start, build-and-test]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -102,7 +86,7 @@ jobs:
       - name: Checkout CI comment script
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
 
@@ -121,6 +105,9 @@ jobs:
     name: Integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+      MCPFATHER_TEST_GO_BUILDER_IMAGE: docker.io/library/golang:1.26-alpine
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -144,10 +131,147 @@ jobs:
       - name: Integration Tests
         run: make test-it
 
+  preview:
+    name: Build and test dirty artifacts
+    needs: [build-and-test, integration-it]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+
+      - name: Generate the example MCP server and identify the tested tree
+        id: preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          make build
+          bin/mcpfather -i it/testdata/minimal_spec.yaml -o dist/mcpfather-example \
+            --includes echoHeaders,sayHello,downloadReport
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="dirty-pr${PR_NUMBER}-${HEAD_SHA:0:8}-${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          chart=dist/mcpfather-example/deploy/helm
+          base=$(awk '/^version:/ { print $2; exit }' "${chart}/Chart.yaml")
+          chart_version="${base}-dirty.pr${PR_NUMBER}.g${HEAD_SHA:0:8}.r${GITHUB_RUN_ID}.a${GITHUB_RUN_ATTEMPT}"
+          sed -i -e "s|^  repository: mcpfather-example$|  repository: ${image}-example|" \
+            -e 's|^  tag: "latest"$|  tag: ""|' "${chart}/values.yaml"
+          {
+            echo "image=${image}"
+            echo "tag=${tag}"
+            echo "chart_version=${chart_version}"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push the dirty generator image
+        id: generator
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.preview.outputs.image }}:${{ steps.preview.outputs.tag }}
+          build-args: |
+            GO_BUILDER_IMAGE=docker.io/library/golang:1.26-alpine
+            VERSION=${{ steps.preview.outputs.tag }}
+            GIT_COMMIT=${{ github.event.pull_request.head.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push the dirty example server image
+        id: server
+        uses: docker/build-push-action@v6
+        with:
+          context: dist/mcpfather-example
+          file: dist/mcpfather-example/deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.preview.outputs.image }}-example:${{ steps.preview.outputs.tag }}
+          build-args: |
+            GO_BUILDER_IMAGE=docker.io/library/golang:1.26-alpine
+            VERSION=${{ steps.preview.outputs.tag }}
+            GIT_COMMIT=${{ github.event.pull_request.head.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Package and verify the dirty example chart
+        env:
+          IMAGE: ${{ steps.preview.outputs.image }}
+          DIRTY_TAG: ${{ steps.preview.outputs.tag }}
+          CHART_VERSION: ${{ steps.preview.outputs.chart_version }}
+          GENERATOR_DIGEST: ${{ steps.generator.outputs.digest }}
+          SERVER_DIGEST: ${{ steps.server.outputs.digest }}
+          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+          MCPFATHER_TEST_REQUIRE_DEPLOY: "1"
+        run: |
+          mkdir -p dist/preview
+          helm package dist/mcpfather-example/deploy/helm --destination dist/preview \
+            --version "$CHART_VERSION" --app-version "$DIRTY_TAG"
+          package="$PWD/dist/preview/mcpfather-example-${CHART_VERSION}.tgz"
+          helm lint "$package"
+          rendered=$(helm template preview "$package")
+          grep -F "image: \"${IMAGE}-example:${DIRTY_TAG}\"" <<< "$rendered"
+
+          docker run --rm "${IMAGE}@${GENERATOR_DIGEST}" --version
+          docker pull "${IMAGE}-example@${SERVER_DIGEST}"
+          docker tag "${IMAGE}-example@${SERVER_DIGEST}" mcpfather-preview:tested
+          MCPFATHER_TEST_PREBUILT_IMAGE=mcpfather-preview:tested \
+          MCPFATHER_TEST_HELM_CHART="$package" make test-it-deploy
+
+      - name: Publish chart and record the tested digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.preview.outputs.image }}
+          DIRTY_TAG: ${{ steps.preview.outputs.tag }}
+          CHART_VERSION: ${{ steps.preview.outputs.chart_version }}
+          TREE: ${{ steps.preview.outputs.tree }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GENERATOR_DIGEST: ${{ steps.generator.outputs.digest }}
+          SERVER_DIGEST: ${{ steps.server.outputs.digest }}
+        run: |
+          package="mcpfather-example-${CHART_VERSION}.tgz"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push "dist/preview/${package}" "oci://${IMAGE%/*}/charts"
+          chart_sha256=$(sha256sum "dist/preview/${package}" | cut -d ' ' -f 1)
+          jq -n --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" --arg head "$HEAD_SHA" \
+            --arg tree "$TREE" --arg image "$IMAGE" --arg dirty_tag "$DIRTY_TAG" \
+            --arg generator_digest "$GENERATOR_DIGEST" --arg server_digest "$SERVER_DIGEST" \
+            --arg chart_version "$CHART_VERSION" --arg chart_sha256 "$chart_sha256" \
+            '{repo:$repo,pr:$pr,head:$head,tree:$tree,image:$image,dirty_tag:$dirty_tag,
+              generator_digest:$generator_digest,server_digest:$server_digest,
+              chart_version:$chart_version,chart_sha256:$chart_sha256}' > dist/preview/provenance.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-pr${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          path: dist/preview/
+          if-no-files-found: error
+          retention-days: 30
+
   comment-final:
     name: Report CI result
-    needs: [build-and-test, comment-build, integration-it]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: [build-and-test, comment-build, integration-it, preview]
+    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -157,7 +281,7 @@ jobs:
       - name: Checkout CI comment script
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
 
@@ -169,6 +293,7 @@ jobs:
           MCPFATHER_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MCPFATHER_BUILD_RESULT: ${{ needs.build-and-test.result }}
           MCPFATHER_INTEGRATION_RESULT: ${{ needs.integration-it.result }}
+          MCPFATHER_PREVIEW_RESULT: ${{ needs.preview.result }}
         run: |
           node .github/scripts/upsert-pr-ci-comment.mjs || \
             echo "::warning title=MCPFather PR CI comment::Could not publish the CI status comment."

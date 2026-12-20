@@ -7,6 +7,7 @@ const phase = process.env.MCPFATHER_COMMENT_PHASE;
 const runUrl = process.env.MCPFATHER_RUN_URL;
 const buildResult = process.env.MCPFATHER_BUILD_RESULT;
 const integrationResult = process.env.MCPFATHER_INTEGRATION_RESULT;
+const previewResult = process.env.MCPFATHER_PREVIEW_RESULT;
 
 if (!repository || !pullRequest || !token || !phase || !runUrl) {
   throw new Error("Missing MCPFather PR CI comment context.");
@@ -54,7 +55,8 @@ const renderComment = () => {
   }
 
   lines.push(`- Integration tests: ${resultIcon(integrationResult)} ${displayResult(integrationResult)}`);
-  const passed = buildResult === "success" && integrationResult === "success";
+  if (previewResult) lines.push(`- Dirty images and Helm chart: ${resultIcon(previewResult)} ${displayResult(previewResult)}`);
+  const passed = buildResult === "success" && integrationResult === "success" && (!previewResult || previewResult === "success");
   lines.push("", passed
     ? "**CI completed successfully.**"
     : `**CI failed.** Review the [Actions log](${runUrl}).`);
