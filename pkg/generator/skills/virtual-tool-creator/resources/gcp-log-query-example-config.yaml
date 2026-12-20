@@ -1,0 +1,40 @@
+virtual_tools:
+  - name: gcp_log_query
+    description: Query recent Cloud Logging entries and return a local JSON artifact.
+    input_schema:
+      type: object
+      properties:
+        filter:
+          type: string
+          description: Cloud Logging filter expression.
+          default: 'severity>=ERROR'
+      additionalProperties: false
+    pipeline:
+      - id: logs
+        kind: command
+        spec:
+          mode: jsonrpc2
+          shell: bash
+          command: gcloud
+          args:
+            - logging
+            - read
+            - --project=YOUR_GCP_PROJECT
+            - --freshness=1h
+            - --limit=1000
+            - --format=json
+            - --quiet
+            - --
+            - '{{.input.filter}}'
+          timeout: 60s
+          parse: json
+          output:
+            mode: file
+            workdir: /var/lib/mcpfather/artifacts
+            path: 'gcp-logs/{{.request_id}}.json'
+            max_bytes: 134217728
+      - id: done
+        kind: return
+        spec:
+          from: $logs
+          expr: '{exit_code, artifact}'

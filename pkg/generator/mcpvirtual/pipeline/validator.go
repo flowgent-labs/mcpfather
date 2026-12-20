@@ -44,6 +44,9 @@ func validateStep(step StepConfig) error {
 		if step.Spec.Path == "" {
 			return fmt.Errorf("Kind 'http' requires spec.path")
 		}
+	case "command":
+		_, _, err := step.Spec.Command.Normalize()
+		return err
 	case "jq":
 		if step.Spec.Expr == "" {
 			return fmt.Errorf("Kind 'jq' requires spec.expr")

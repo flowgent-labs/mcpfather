@@ -424,6 +424,24 @@ The QoS-style names communicate retry intent without promising application-level
 success. Omitted references use process-wide built-ins: pool limits `32/32/32`,
 disabled request timeout, and `max_retries: 0`.
 
+#### Command steps
+
+`kind: command` runs a fixed executable. Use `{{.input.field}}`, `{{.step_id.field}}`, or a foreach variable in `spec.args`. Each argument remains one argv element. `mode: direct` starts the process locally. For `mode: jsonrpc2`, register a `pipeline.CommandTransport` through `engine.RegisterCommandTransport` at startup. The transport dispatches `vtools/cmd/exec` and returns the response for the same request ID. `shell` describes the relay environment. The default timeout is `60s`.
+
+Inline output provides `exit_code`, `stdout`, and `stderr`. Each stream is capped at 1 MiB. A nonzero exit code still produces a step result. With `parse: json`, valid JSON is decoded and incomplete or invalid JSON is retained as text.
+
+File output provides `exit_code` and `artifact.local_path` under `output.workdir`. Use `{{.request_id}}` in the relative `output.path` to give each invocation its own file. An existing destination causes an error. The default file cap is 128 MiB. Direct mode streams stdout to the local artifact. JSON-RPC mode transfers the file from the relay's `artifact.vm_path` and exposes the local file content as `stdout` for jq. A command execution failure exposes `error.data` in the MCP tool error's structured content.
+
+The [gcp_log_query example](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) uses `gcloud` on the relay. Set `YOUR_GCP_PROJECT` and a writable local `output.workdir` before using it.
+
+#### Kubernetes and Flink troubleshooting
+
+Add the example entries to `virtual_tools` in the generated server's `config.yaml`. The diagnostic pack covers workloads, current and previous Pod logs, events, Ingress, Service and EndpointSlice state, DNS, ConfigMap key inventories, Gateway API and Envoy routes, and Flink resources and operator logs. Requests can select `workloads` or `flink` where a namespace input is available. Update both the input enum and its jq check when adapting the allowed namespaces. Install `kubectl` and, for the Envoy route tool, `egctl` where the MCP server runs. [Diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/kubernetes-troubleshooting-example-config.yaml)
+
+Configure the dedicated kubeconfig paths and fixed Pod, container, and Deployment names in the example. Restrict the DNS probe credential to the named diagnostics Pod and its `pods/exec` subresource. The probe runs `nslookup` for a Service DNS name or reads `/etc/resolv.conf`. Set the DNS suffix to your cluster domain. The Envoy route tool uses `egctl` to port-forward to the configured proxy's admin endpoint. [Kubernetes DNS diagnostics](https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/) · [Envoy Gateway egctl](https://gateway.envoyproxy.io/docs/tasks/operations/egctl/)
+
+The Flink apply and delete tools are disabled by default. Each uses a dedicated write credential and the single reviewed `FlinkDeployment` manifest at the configured local path. Enable each operation explicitly after setting its manifest and namespace. Delete submits the request without waiting for Flink reconciliation to finish. [Flink lifecycle YAML](./pkg/generator/skills/virtual-tool-creator/resources/flink-lifecycle-example-config.yaml)
+
 ## Generated MCP Server - Agent Integration
 
 ### OpenCode

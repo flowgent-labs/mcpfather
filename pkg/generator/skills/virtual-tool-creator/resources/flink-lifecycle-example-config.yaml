@@ -1,0 +1,39 @@
+# Install the reviewed FlinkDeployment manifest and enable each operation explicitly.
+# The dedicated kubeconfig must grant write access only to the intended Flink resources.
+virtual_tools:
+  - name: flink_apply_deployment
+    description: Apply the reviewed FlinkDeployment manifest in the flink namespace.
+    enabled: false
+    annotations: &mutating {readOnlyHint: false, destructiveHint: true}
+    input_schema: &empty_input {type: object, additionalProperties: false}
+    pipeline:
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: &lifecycle_credentials {KUBECONFIG: /etc/mcpfather/kube-flink-lifecycle.conf}
+          args:
+            - &namespace --namespace=flink
+            - &request_timeout --request-timeout=25s
+            - apply
+            - &manifest --filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml
+          timeout: &timeout 30s
+      - &return_result
+        id: done
+        kind: return
+        spec: {from: $result}
+
+  - name: flink_delete_deployment
+    description: Request deletion of the resources in the fixed FlinkDeployment manifest.
+    enabled: false
+    annotations: *mutating
+    input_schema: *empty_input
+    pipeline:
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *lifecycle_credentials
+          args: [*namespace, *request_timeout, delete, *manifest, --ignore-not-found=true, --wait=false]
+          timeout: *timeout
+      - *return_result

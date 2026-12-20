@@ -56,6 +56,8 @@ func (e *Executor) ExecuteStep(ctx context.Context, step *pipeline.StepConfig, r
 			return nil, fmt.Errorf("http step requires an HTTP client (no upstream configured)")
 		}
 		return node.HTTPNode(ctx, step, rctx, e.httpClient)
+	case "command":
+		return node.CommandNode(ctx, step, rctx, registeredCommandTransport())
 	case "jq":
 		return node.JQNode(step, rctx)
 	case "foreach":

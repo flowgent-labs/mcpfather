@@ -4,7 +4,7 @@ package pipeline
 // This is the single source of truth — both the validator and the schema
 // generator derive their configuration from this registry.
 type StepKindDef struct {
-	Name        string   // "call", "http", "jq", "foreach", "return", "emit"
+	Name        string   // "call", "http", "command", "jq", "foreach", "return", "emit"
 	Fields      []string // StepSpec yaml-tag field names used by this kind
 	Required    []string // subset of Fields that are required
 	DefName     string   // $def key for this kind's spec in JSON Schema
@@ -20,6 +20,7 @@ type StepKindDef struct {
 var StepKinds = []StepKindDef{
 	{Name: "call", Fields: []string{"tool", "parse", "args"}, Required: []string{"tool", "args"}, DefName: "CallSpec"},
 	{Name: "http", Fields: []string{"upstream", "pool", "retry", "method", "path", "query", "headers", "body", "parse"}, Required: []string{"upstream", "method", "path"}, DefName: "HTTPSpec", Description: "HTTP steps return an object with body and headers fields. The body field contains the parsed or raw response body; headers contains response header values. Pool and retry reference named middleware policies; omitted references use built-in defaults."},
+	{Name: "command", Fields: []string{"shell", "mode", "command", "args", "timeout", "parse", "env", "working_dir", "output"}, Required: []string{"command"}, DefName: "CommandSpec", Description: "Execute a fixed executable with an argument array. File output exposes artifact.local_path. JSON-RPC file output also binds the parsed content to stdout."},
 	{Name: "jq", Fields: []string{"from", "vars", "expr"}, Required: []string{"expr"}, DefName: "JQSpec"},
 	{Name: "foreach", Fields: []string{"in", "as", "concurrency", "preserveOrder", "onMissing", "pipeline"}, Required: []string{"in", "as", "pipeline"}, DefName: "ForeachSpec"},
 	{Name: "return", Fields: []string{"from", "vars", "expr"}, DefName: "ReturnSpec"},

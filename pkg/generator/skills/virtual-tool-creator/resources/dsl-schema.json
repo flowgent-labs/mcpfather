@@ -20,6 +20,112 @@
       ],
       "type": "object"
     },
+    "CommandOutput": {
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "file"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "properties": {
+        "max_bytes": {
+          "default": 134217728,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "default": "inline",
+          "enum": [
+            "inline",
+            "file"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "workdir": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "then": {
+        "required": [
+          "path",
+          "workdir"
+        ]
+      },
+      "type": "object"
+    },
+    "CommandSpec": {
+      "additionalProperties": false,
+      "description": "Execute a fixed executable with an argument array. File output exposes artifact.local_path. JSON-RPC file output also binds the parsed content to stdout.",
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "^[^$]+$",
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "mode": {
+          "default": "direct",
+          "enum": [
+            "direct",
+            "jsonrpc2"
+          ],
+          "type": "string"
+        },
+        "output": {
+          "$ref": "#/$defs/CommandOutput"
+        },
+        "parse": {
+          "default": "text",
+          "enum": [
+            "json",
+            "text"
+          ],
+          "type": "string"
+        },
+        "shell": {
+          "default": "bash",
+          "enum": [
+            "bash",
+            "powershell",
+            "cmd"
+          ],
+          "type": "string"
+        },
+        "timeout": {
+          "default": "60s",
+          "minLength": 1,
+          "type": "string"
+        },
+        "working_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
     "Config": {
       "additionalProperties": false,
       "properties": {
@@ -537,6 +643,22 @@
           "if": {
             "properties": {
               "kind": {
+                "const": "command"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/CommandSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
                 "const": "jq"
               }
             }
@@ -606,6 +728,7 @@
           "enum": [
             "call",
             "http",
+            "command",
             "jq",
             "foreach",
             "return",
