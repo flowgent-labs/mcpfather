@@ -27,8 +27,8 @@
 ## 配置和行为
 
 - [GCP 示例](../../../pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) 提供 `gcp_log_query` 和 `gcp_log_download`。两者共享 Pod、Deployment、namespace、UTC 起止时间、回溯分钟数和结果条数设置。默认查询过去 60 分钟、ERROR 及以上、最多 1,000 条。按 Deployment 筛选依赖 Pod 模板的 `deployment` 标签。
-- [基础诊断示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml) 使用 `k8s_basic_`。Pod 和 Flink Operator 日志默认取过去 30 分钟、200 行。Pod 日志要求实际的 Pod 或 Deployment。DNS exec 使用固定白名单 Pod、容器和探测命令。
-- [Flink 生命周期示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml) 使用 `k8s_flink_`。apply/delete 默认禁用，并使用固定 manifest、namespace 和独立写凭据。
+- [基础诊断示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml) 使用 `k8s_basic_`。Deployment、Pod 和 Service 分别提供 describe 与 YAML 工具。Pod 日志要求 Pod 名或 Deployment 名。DNS exec 使用配置中的探针白名单，distroless Pod 可启用默认禁用的临时容器 DNS 工具。
+- [Flink 诊断与生命周期示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml) 使用 `k8s_flink_`，包含 FlinkDeployment、FlinkSessionJob 和 Operator 日志诊断。两份示例均独立显示 `namespace` 入参。Pod 和 Flink Operator 日志默认取过去 30 分钟、200 行。apply/delete 默认禁用，使用固定 manifest、受限 namespace 和独立写凭据。
 - 出站原生工具使用 upstream 键 `default`，命名 HTTP 节点使用 `spec.upstream`。现有 REST 请求和 MCP 客户端响应沿用原格式。
 
 下载工具通过 `middleware.command_relay_endpoint` 连接 `mcp-relay-proxy`，仍可通过 `engine.RegisterCommandTransport` 提供其他 transport。示例默认 relay 地址是 `http://127.0.0.1:8080/`。部署时替换 `YOUR_GCP_PROJECT` 并启用 `server.tfs.enabled`。
