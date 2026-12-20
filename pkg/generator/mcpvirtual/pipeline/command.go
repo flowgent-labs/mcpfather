@@ -37,6 +37,7 @@ type CommandOutput struct {
 	Path     string `yaml:"path,omitempty"`
 	Workdir  string `yaml:"workdir,omitempty"`
 	MaxBytes int64  `yaml:"max_bytes,omitempty"`
+	Filename string `yaml:"filename,omitempty"`
 }
 
 type commandStep struct {
@@ -128,12 +129,20 @@ func (o *CommandOutput) normalize() error {
 	switch o.Mode {
 	case "", "inline":
 		o.Mode = "inline"
+		if o.Filename != "" {
+			return fmt.Errorf("spec.output.filename requires file output")
+		}
 	case "file":
 		if strings.TrimSpace(o.Workdir) == "" || strings.ContainsRune(o.Workdir, 0) {
 			return fmt.Errorf("spec.output.workdir is required for file output")
 		}
 		if _, err := o.RenderPath("request_id"); err != nil {
 			return err
+		}
+		if o.Filename != "" {
+			if _, err := o.RenderFilename(context.Background(), "request_id", time.Unix(0, 0)); err != nil {
+				return err
+			}
 		}
 		if o.MaxBytes < 0 {
 			return fmt.Errorf("spec.output.max_bytes must be positive")
@@ -244,7 +253,7 @@ type CommandArtifact struct {
 	LineCount  int64  `json:"line_count"`
 	SizeBytes  int64  `json:"size_bytes"`
 	Truncated  bool   `json:"truncated"`
-	NextCursor string `json:"next_cursor,omitempty"`
+	NextCursor any    `json:"next_cursor,omitempty"`
 }
 
 type CommandError struct {

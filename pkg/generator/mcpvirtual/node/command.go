@@ -50,20 +50,27 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 		args[i] = arg
 	}
 
-	var path string
+	var path, localName string
 	if spec.Output.Mode == "file" {
 		path, err = spec.Output.RenderPath(id)
 		if err != nil {
 			return nil, err
+		}
+		localName = path
+		if spec.Output.Filename != "" {
+			localName, err = spec.Output.RenderFilename(ctx, id, time.Now())
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if spec.Mode == "jsonrpc2" {
-		return runCommandRPC(ctx, transport, spec, args, id, path)
+		return runCommandRPC(ctx, transport, spec, args, id, path, localName)
 	}
-	return runCommandDirect(ctx, spec, args, path)
+	return runCommandDirect(ctx, spec, args, localName)
 }
 
 func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []string, path string) (any, error) {
@@ -119,12 +126,12 @@ func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []str
 			return nil, newCommandError("output", exitCode, "", stderr.String(), err)
 		}
 		dest.keep = true
-		return commandArtifactResult(exitCode, dest.path, output.lineCount(), output.size, output.truncated, ""), nil
+		return commandArtifactResult(exitCode, dest.path, output.lineCount(), output.size, output.truncated, nil), nil
 	}
 	return inlineCommandResult(exitCode, stdout.Bytes(), stderr.String(), spec.Parse, output.truncated), nil
 }
 
-func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, id, path string) (any, error) {
+func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, id, path, localName string) (any, error) {
 	if transport == nil {
 		return nil, newCommandError("transport", -1, "", "", errors.New("command transport is not registered"))
 	}
@@ -171,7 +178,7 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, errors.New("relay returned no artifact"))
 	}
 	artifact := result.Artifact
-	localPath, err := moveCommandArtifact(ctx, artifact.VMPath, spec.Output, path)
+	localPath, err := moveCommandArtifact(ctx, artifact.VMPath, spec.Output, localName)
 	if err != nil {
 		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, err)
 	}
@@ -203,14 +210,14 @@ func parseCommandOutput(data []byte, parse string) any {
 	return string(data)
 }
 
-func commandArtifactResult(exitCode int, path string, lines, size int64, truncated bool, cursor string) map[string]any {
+func commandArtifactResult(exitCode int, path string, lines, size int64, truncated bool, cursor any) map[string]any {
 	artifact := map[string]any{
 		"local_path": path,
 		"line_count": lines,
 		"size_bytes": size,
 		"truncated":  truncated,
 	}
-	if cursor != "" {
+	if cursor != nil && cursor != "" {
 		artifact["next_cursor"] = cursor
 	}
 	return map[string]any{"exit_code": exitCode, "artifact": artifact}

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +64,7 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools) != 1 || tools[0].Name != "gcp_log_query" {
+	if len(tools) != 2 || tools[0].Name != "gcp_log_query" {
 		t.Fatal("gcp_log_query was not registered")
 	}
 
@@ -142,5 +144,95 @@ func checkGCPLogDefaultWindow(t *testing.T, filter string, before time.Time) {
 	end, endErr := time.Parse(time.RFC3339, strings.TrimSuffix(strings.TrimPrefix(clauses[1], `timestamp < "`), `"`))
 	if startErr != nil || endErr != nil || end.Sub(start) != time.Hour || end.Before(before) || end.After(time.Now()) {
 		t.Fatalf("expected the previous hour, got %q", filter)
+	}
+}
+
+func TestE2E_MCP_GCPLogDownload(t *testing.T) {
+	t.Setenv("TZ", "Asia/Kolkata")
+	const logs = `[{"textPayload":"relay download"}]`
+	workdir := filepath.Join(t.TempDir(), "downloads")
+	source := filepath.Join(t.TempDir(), "relay.json")
+	if err := os.WriteFile(source, []byte(logs), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pipeline.CommandRequest
+		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.Error(w, "expected JSON-RPC POST", http.StatusBadRequest)
+			return
+		}
+		params := req.Params
+		if req.Method != "vtools/cmd/exec" || req.ID == "download-42" || params.Command != "gcloud" ||
+			params.WorkingDir != "" || params.Output.Mode != "file" ||
+			params.Output.Path != "gcp-logs/"+req.ID+".json" {
+			t.Errorf("unexpected relay request: %#v", req)
+		}
+		_ = json.NewEncoder(w).Encode(pipeline.CommandResponse{
+			JSONRPC: "2.0", ID: req.ID, Result: &pipeline.CommandResult{
+				Artifact: &pipeline.CommandArtifact{
+					HostPath: "host-side-path", VMPath: source, LineCount: 1, SizeBytes: int64(len(logs)), Truncated: true, NextCursor: len(logs),
+				},
+			},
+		})
+	}))
+	defer relay.Close()
+
+	example := filepath.Join(repoRoot(t), "pkg", "generator", "skills", "virtual-tool-creator", "resources", "gcp-log-query-example-config.yaml")
+	data, err := os.ReadFile(example)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.NewReplacer(
+		"http://127.0.0.1:8080/", relay.URL,
+		"/var/lib/mcpfather/downloads/gcp-logs", fmt.Sprintf("%q", workdir),
+	).Replace(string(data))
+
+	cleanup, baseURL := startMultiUpstreamServer(t, genProject(t, "", ""), t.TempDir(), cfg)
+	defer cleanup()
+
+	init, sessionID := mcpHTTPCall(t, baseURL, "ping", nil)
+	init.Body.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":"download-42","method":"tools/call","params":{"name":"gcp_log_download","arguments":{}}}`,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("X-Mcpfather-Internal-Request-Id", "spoofed")
+	if sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", sessionID)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var rpc virtualToolRPCResponse
+	if err := json.NewDecoder(resp.Body).Decode(&rpc); err != nil {
+		t.Fatal(err)
+	}
+	if rpc.Error != nil || rpc.Result.IsError || len(rpc.Result.Content) != 1 {
+		t.Fatalf("MCP download result: %#v", rpc)
+	}
+
+	result := mustJSON(t, rpc.Result.Content[0].Text)
+	artifact := result["artifact"].(map[string]any)
+	path := artifact["local_path"].(string)
+	offset := `\+05:30`
+	if runtime.GOOS == "windows" {
+		offset = `\+0530`
+	}
+	wantName := regexp.MustCompile(`^download-42_[0-9]{8}T[0-9]{9}` + offset + `\.json$`)
+	if filepath.Dir(path) != workdir || !wantName.MatchString(filepath.Base(path)) || artifact["next_cursor"] != float64(len(logs)) {
+		t.Fatalf("unexpected download artifact: %#v", artifact)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != logs {
+		t.Fatalf("downloaded artifact bytes = %q, %v", data, err)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatalf("relay artifact should have been removed: %v", err)
 	}
 }

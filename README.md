@@ -436,6 +436,10 @@ File output provides `exit_code` and `artifact.local_path` under `output.workdir
 
 Use `pod_name`, `deployment_name`, and `namespace` to narrow the query to GKE container logs. `deployment_name` matches the Pod template label `deployment: <deployment-name>`, which Cloud Logging exposes as `labels."k8s-pod/deployment"`. Set that label in the workload's Pod template or adjust the label key in the example to match your cluster. [GKE log query examples](https://docs.cloud.google.com/logging/docs/view/query-library#container-queries)
 
+`gcp_log_download` accepts the same query inputs. Set `middleware.command_relay_endpoint` to the HTTP address of `mcp-relay-proxy` and configure the tool's local `output.workdir`. The relay writes to `output.path` and returns `artifact.vm_path`, which must be readable by MCPFather. The optional `output.filename` gives the moved file a local name. The download example uses `{{.mcp_request_id}}_{{.timestamp}}.json` and returns its path in `artifact.local_path`. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
+
+The timestamp includes milliseconds and the MCPFather process's local UTC offset, such as `download-42_20261220T131415123+05:30.json`. Windows filenames use a colon-free offset such as `+0530`. Request IDs that contain characters unsafe for a filename are encoded. CLI calls without an MCP request ID use the generated command request ID. The relay command policy must permit `gcloud logging read`.
+
 #### Upstream metadata on forwarded MCP calls
 
 When a native tool or an HTTP pipeline step sends a JSON-RPC 2.0 `tools/call` body, MCPFather sets `params._meta.upstream` to the selected upstream configuration key and retains the other metadata fields. Generated native tools use `default`. An HTTP step with `upstream: sonarqube` sends `"_meta":{"upstream":"sonarqube"}` inside `params`. The annotation is applied to the outbound body.

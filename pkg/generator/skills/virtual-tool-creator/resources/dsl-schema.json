@@ -33,6 +33,9 @@
         ]
       },
       "properties": {
+        "filename": {
+          "type": "string"
+        },
         "max_bytes": {
           "default": 134217728,
           "minimum": 1,
@@ -372,6 +375,9 @@
     "MiddlewareConfig": {
       "additionalProperties": false,
       "properties": {
+        "command_relay_endpoint": {
+          "type": "string"
+        },
         "http_client_pool": {
           "additionalProperties": {
             "$ref": "#/$defs/HTTPClientPoolConfig"
