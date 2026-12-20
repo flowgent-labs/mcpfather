@@ -137,11 +137,13 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 		return nil, newCommandError("transport", -1, "", "", errors.New("command transport is not registered"))
 	}
 	var store pipeline.CommandArtifactStore
+	fileOperation := "move"
 	if relayPath != "" && spec.Output.Workdir == "" {
 		store = pipeline.CommandArtifactStoreFromContext(ctx)
 		if store == nil {
 			return nil, newCommandError("output", -1, "", "", errors.New("file output without a workdir requires server.tfs.enabled"))
 		}
+		fileOperation = "copy"
 	}
 	params := pipeline.CommandParams{
 		Shell: spec.Shell, Command: spec.Command, Args: args, Timeout: spec.Timeout, Parse: spec.Parse,
@@ -183,19 +185,19 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 	}
 
 	if result.Artifact == nil {
-		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, errors.New("relay returned no artifact"))
+		return nil, newCommandError(fileOperation, result.ExitCode, limitCommandText(stdout), stderr, errors.New("relay returned no artifact"))
 	}
 	artifact := result.Artifact
 	if store != nil {
-		location, size, err := moveCommandArtifactToTFS(ctx, artifact.VMPath, path.Base(localName), spec.Output.MaxBytes, store)
+		location, size, err := copyCommandArtifactToTFS(ctx, artifact.VMPath, path.Base(localName), spec.Output.MaxBytes, store)
 		if err != nil {
-			return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, err)
+			return nil, newCommandError(fileOperation, result.ExitCode, limitCommandText(stdout), stderr, err)
 		}
 		return commandArtifactResult(result.ExitCode, "url", location, artifact.LineCount, size, artifact.Truncated, artifact.NextCursor), nil
 	}
 	localPath, err := moveCommandArtifact(ctx, artifact.VMPath, spec.Output, localName)
 	if err != nil {
-		return nil, newCommandError("move", result.ExitCode, limitCommandText(stdout), stderr, err)
+		return nil, newCommandError(fileOperation, result.ExitCode, limitCommandText(stdout), stderr, err)
 	}
 	data, err := readCommandArtifact(localPath, spec.Output.MaxBytes)
 	if err != nil {

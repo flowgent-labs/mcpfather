@@ -217,19 +217,16 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 		t.Fatalf("MCP download result: %#v", rpc)
 	}
 
-	downloadURL := rpc.Result.Content[0].Text
-	objectID, ok := strings.CutPrefix(downloadURL, baseURL+"/_/tfs/download/")
-	if !ok || !regexp.MustCompile(`^[a-f0-9-]{36}$`).MatchString(objectID) {
-		t.Fatalf("expected only a TFS download URL, got %q", downloadURL)
+	text := rpc.Result.Content[0].Text
+	downloadURL, hasPrompt := strings.CutPrefix(text, "Please read this result file: ")
+	objectID, hasURL := strings.CutPrefix(downloadURL, baseURL+"/_/tfs/download/")
+	if !hasPrompt || !hasURL || !regexp.MustCompile(`^[a-f0-9-]{36}$`).MatchString(objectID) {
+		t.Fatalf("expected a file-reading prompt with a TFS download URL, got %q", text)
 	}
 	path := filepath.Join(homeDir, "."+filepath.Base(projectDir), "tfs", "download", objectID)
 	if data, err := os.ReadFile(path); err != nil || string(data) != logs {
 		t.Fatalf("TFS artifact bytes = %q, %v", data, err)
 	}
-	if _, err := os.Stat(source); !os.IsNotExist(err) {
-		t.Fatalf("relay artifact should have been removed: %v", err)
-	}
-
 	download, err := http.Get(downloadURL)
 	if err != nil {
 		t.Fatal(err)
@@ -257,5 +254,8 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 	second.Body.Close()
 	if second.StatusCode != http.StatusNotFound {
 		t.Fatalf("second TFS GET status = %d, want 404", second.StatusCode)
+	}
+	if data, err := os.ReadFile(source); err != nil || string(data) != logs {
+		t.Fatalf("relay artifact should remain unchanged, got %q, %v", data, err)
 	}
 }

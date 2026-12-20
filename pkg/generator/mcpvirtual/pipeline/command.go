@@ -212,9 +212,8 @@ type CommandTransport interface {
 	Send(ctx context.Context, req CommandRequest) (CommandResponse, error)
 }
 
-// CommandArtifactStore streams an artifact into the server's TFS. The discard
-// function rolls back a successful save if removing the relay source fails.
-type CommandArtifactStore func(ctx context.Context, name string, source io.Reader) (location string, discard func(), err error)
+// CommandArtifactStore copies an artifact into the server's TFS and returns its address.
+type CommandArtifactStore func(ctx context.Context, name string, source io.Reader) (string, error)
 
 type commandArtifactStoreKey struct{}
 

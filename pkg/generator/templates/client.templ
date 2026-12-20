@@ -1117,16 +1117,12 @@ func SaveBinaryStream(resp *http.Response, defaultName string) (*BinaryDownloadI
 }
 
 // SaveCommandArtifact publishes the relay stream through the binary download data plane.
-func SaveCommandArtifact(ctx context.Context, name string, source io.Reader) (string, func(), error) {
+func SaveCommandArtifact(ctx context.Context, name string, source io.Reader) (string, error) {
 	info, err := saveTFSDownload(source, name, mime.TypeByExtension(filepath.Ext(name)), 0600)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	discard := func() {
-		_ = os.Remove(info.filePath)
-		tfsDownloadMeta.Delete(filepath.Base(info.filePath))
-	}
-	return resolveTFSDownloadURL(ctx, info.tfsPath, fileURI(info.filePath)), discard, nil
+	return resolveTFSDownloadURL(ctx, info.tfsPath, fileURI(info.filePath)), nil
 }
 
 func saveTFSDownload(source io.Reader, fileName, contentType string, mode os.FileMode) (*BinaryDownloadInfo, error) {

@@ -115,19 +115,15 @@ func moveCommandArtifact(ctx context.Context, source string, output pipeline.Com
 	return dest.path, nil
 }
 
-func moveCommandArtifactToTFS(ctx context.Context, source, name string, maxBytes int64, store pipeline.CommandArtifactStore) (string, int64, error) {
+func copyCommandArtifactToTFS(ctx context.Context, source, name string, maxBytes int64, store pipeline.CommandArtifactStore) (string, int64, error) {
 	artifact, err := openRelayArtifact(ctx, source, maxBytes)
 	if err != nil {
 		return "", 0, err
 	}
 	defer artifact.file.Close()
 
-	location, discard, err := store(ctx, name, artifact)
+	location, err := store(ctx, name, artifact)
 	if err != nil {
-		return "", 0, err
-	}
-	if err := artifact.remove(); err != nil {
-		discard()
 		return "", 0, err
 	}
 	return location, artifact.size, nil
@@ -167,12 +163,12 @@ func (a *relayArtifact) Read(p []byte) (int, error) {
 		return n, err
 	}
 	if a.reader.N != 0 {
-		return n, errors.New("relay artifact changed during move")
+		return n, errors.New("relay artifact changed during copy")
 	}
 	var extra [1]byte
 	count, err := a.file.Read(extra[:])
 	if count != 0 {
-		return n, errors.New("relay artifact changed during move")
+		return n, errors.New("relay artifact changed during copy")
 	}
 	return n, err
 }

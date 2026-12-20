@@ -117,3 +117,4 @@ virtual_tools:
         kind: return
         spec:
           from: $logs.artifact.url
+          expr: '"Please read this result file: " + .'
