@@ -161,7 +161,7 @@ server:
     enabled: true
     # Empty means auto-detect from the inbound /mcp request Host/X-Forwarded-* headers.
     base_uri: ""
-    # Download URLs are one-shot: after a successful GET from /_/tfs/download/{id},
+    # Download URLs are one-shot: after a successful GET from /_/tfs/download/{tool}/{filename},
     # the temporary file is immediately removed. Files that are never downloaded
     # are removed by the background clean job after this TTL.
     clean_job_ttl_seconds: "5m"

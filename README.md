@@ -22,6 +22,14 @@
 - **Deployment Artifacts** — Generated projects ship with Dockerfile, Helm chart, Makefile targets, and K8s manifests (ConfigMap, Secret, HPA, Ingress/Gateway, SecretProviderClass for GCP).
 - **TFS Data Plane Server** — Built-in REST endpoints (`/_/tfs/*`) for binary file upload and download, cleanly separated from the JSON-RPC 2.0 control plane at `/mcp`. OpenAPI file transfer operations become MCP tools that route binary payloads through the data plane, not the control channel.
 
+## Generated MCP Server Architecture
+
+![MCPFather generated server capabilities](docs/architecture/assets/mcpfather-server-capabilities.svg)
+
+OpenCode, Codex and Claude Code discover **native tools** and **virtual tools** from the same generated server. A native handler maps one OpenAPI operation to its business HTTP request. A virtual tool runs a YAML pipeline that can call native tools, make named HTTP requests, reshape JSON with jq, run item pipelines with `foreach` and `emit`, and execute local or Relay commands. TFS delivers temporary files alongside MCP tool results.
+
+[Architecture whitepaper](docs/architecture/MCPFather-Native-Virtual-Tools-Whitepaper.md) · [中文架构白皮书](docs/architecture/MCPFather-Native-Virtual-Tools-Whitepaper_ZH.md) · [Relay sequence diagram](docs/architecture/assets/mcpfather-command-relay-flow.svg) · [Use-case verifiers](use-cases/verifiers/README.md)
+
 ## Quick Start
 
 ### Build Generator
@@ -180,20 +188,20 @@ MCPFather solves this with a **dual-plane architecture**:
 | Plane | Protocol | Endpoint | Purpose |
 |---|---|---|---|
 | **Control** | JSON-RPC 2.0 | `/mcp` | Tool discovery, typed arguments, structured results |
-| **Data** | REST | `/_/tfs/*` | Binary file upload/download with UUID collision avoidance |
+| **Data** | REST | `/_/tfs/*` | Binary file upload and one-shot download |
 
 **How it works:**
 
 1. **Generator stage** — MCPFather detects OpenAPI operations that produce/consume binary content (e.g. `produces: application/octet-stream`, multipart form upload). These become MCP tools that return a **FileRef** (`file://` URI) instead of inline base64 data.
 
-2. **At runtime** — When an AI agent calls a download tool, the MCP server fetches the binary from the upstream API, stores it to `~/.{app}/tfs/download/{yyyyMMdd}/{uuid}.{suffix}`, and returns a JSON result containing the TFS download URL:
+2. **At runtime** — Raw HTTP downloads and relay file outputs are stored at `~/.{app}/tfs/download/<tool>/<request_id>_<timestamp>.<ext>`. The URL uses the same relative path with a download token:
    ```json
-   {"fileRef": "http://localhost:8080/_/tfs/download/20260808/a1b2c3d4-....pdf"}
+   {"name":"42_20261220T204100123456789+0800.pdf","url":"http://localhost:8080/_/tfs/download/DownloadReport/42_20261220T204100123456789+0800.pdf?token=..."}
    ```
 
-3. **Upload reverse** — The MCP client uploads a file via `POST /_/tfs/upload/{yyyyMMdd}/{uuid}.{suffix}`, the tool invocation receives the file path, and the server forwards the binary upstream.
+3. **Upload reverse** — The MCP client uploads a file via `POST /_/tfs/upload/{id}`, the tool invocation receives the file path, and the server forwards the binary upstream.
 
-**UUID-based naming** prevents collisions when the same file is downloaded or uploaded multiple times. Files are organized by date under `~/.{app}/tfs/download/{yyyyMMdd}/`.
+The download filename keeps the source extension. Exclusive staging protects concurrent writes from overwriting an existing download.
 
 **Configuration** (`config.yaml`):
 ```yaml
@@ -426,21 +434,19 @@ disabled request timeout, and `max_retries: 0`.
 
 #### Command steps
 
-`kind: command` runs a fixed executable. Use `{{.input.field}}`, `{{.step_id.field}}`, or a foreach variable in `spec.args`. Each argument remains one argv element. `mode: direct` starts the process locally. For `mode: jsonrpc2`, register a `pipeline.CommandTransport` through `engine.RegisterCommandTransport` at startup. The transport dispatches `vtools/cmd/exec` and returns the response for the same request ID. `shell` describes the relay environment. The default timeout is `60s`.
+`kind: command` runs a fixed executable. Use `{{.input.field}}`, `{{.step_id.field}}`, or a foreach variable in `spec.args`. Each argument remains one argv element. `mode: direct` starts the process locally. With `mode: jsonrpc2`, set `spec.upstream` to the key of a configured `upstream` entry. The server posts `vtools/cmd/exec` to that entry's exact `endpoint` using its configured credentials and matches the response by request ID. An embedded caller can omit `spec.upstream` and use `engine.RegisterCommandTransport` to supply a custom transport. `shell` describes the relay environment. The default timeout is `60s`.
 
-Inline output provides `exit_code`, `stdout`, and `stderr`. Each stream is capped at 1 MiB. A nonzero exit code still produces a step result. With `parse: json`, valid JSON is decoded and incomplete or invalid JSON is retained as text.
+Inline output is the default and can be selected with `output_mode: inline`. It provides `exit_code`, `stdout`, and `stderr`. Each stream is capped at 1 MiB. A nonzero exit code still produces a step result. With `parse: json`, valid JSON is decoded and incomplete or invalid JSON is retained as text.
 
-File output provides `exit_code` and `artifact.local_path` under `output.workdir`. Use `{{.request_id}}` in the relative `output.path` to give each invocation its own file. An existing destination causes an error. The default file cap is 128 MiB. Direct mode streams stdout to the local artifact. JSON-RPC mode transfers the file from the relay's `artifact.vm_path` and exposes the local file content as `stdout` for jq. A command execution failure exposes `error.data` in the MCP tool error's structured content.
+Set `output_mode: file` on a JSON-RPC command to publish its file through the server's TFS. The relay chooses the source path and size limit. MCPFather copies the source into its tool's download directory, keeps the source extension, and exposes `artifact.url`. This mode requires `server.tfs.enabled`.
 
-JSON-RPC file output with no `output.workdir` uses the generated server's TFS download directory and requires `server.tfs.enabled`. It copies the artifact into TFS, keeps the relay source, and exposes `artifact.url`. A return step can use `from: $step_id.artifact.url` to send that address as plain text.
+Existing configurations can use the nested `output` mapping for explicit artifact options. File output with `output.workdir` and a relative `output.path` provides `artifact.local_path`. An existing destination causes an error. Direct mode streams stdout to the local artifact. JSON-RPC mode with a workdir also exposes the local file content as `stdout` for jq. A command execution failure exposes `error.data` in the MCP tool error's structured content.
 
-`gcp_log_query` uses `gcloud` on the relay. Set `YOUR_GCP_PROJECT` and a writable local `output.workdir` before using it. The default query returns up to 1,000 entries at severity ERROR or higher from the last 60 minutes. Set `lookback_minutes` for a different window or provide `start_time` and `end_time` as UTC timestamps in `YYYY-MM-DDTHH:MM:SSZ` format. Pass an empty `filter` to include all severities. [Example YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) · [Cloud Logging time filters](https://docs.cloud.google.com/logging/docs/view/logging-query-language#timestamp)
+`gcp_log_query` uses `gcloud` on the relay and returns artifact metadata with a TFS URL. Set `YOUR_GCP_PROJECT` before using it. The default query returns up to 1,000 entries at severity WARNING or higher from the last 60 minutes. Set `lookback_minutes` for a different window or provide `start_time` and `end_time` as UTC timestamps in `YYYY-MM-DDTHH:MM:SSZ` format. Pass an empty `filter` to include all severities. [Example YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) · [Cloud Logging time filters](https://docs.cloud.google.com/logging/docs/view/logging-query-language#timestamp)
 
 Use `pod_name`, `deployment_name`, and `namespace` to narrow the query to GKE container logs. `deployment_name` matches the Pod template label `deployment: <deployment-name>`, which Cloud Logging exposes as `labels."k8s-pod/deployment"`. Set that label in the workload's Pod template or adjust the label key in the example to match your cluster. [GKE log query examples](https://docs.cloud.google.com/logging/docs/view/query-library#container-queries)
 
-`gcp_log_download` accepts the same query inputs. Set `middleware.command_relay_endpoint` to the HTTP address of `mcp-relay-proxy`. The relay writes to `output.path` and returns `artifact.vm_path`, which must be readable by MCPFather. The tool copies the file into TFS and returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The HTTP URL is valid for one successful download within the TFS retention period. `output.filename` sets the download name to `{{.mcp_request_id}}_{{.timestamp}}.json`. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
-
-The timestamp includes milliseconds and the MCPFather process's local UTC offset, such as `download-42_20261220T131415123+05:30.json`. Windows filenames use a colon-free offset such as `+0530`. Request IDs that contain characters unsafe for a filename are encoded. CLI calls without an MCP request ID use the generated command request ID. The relay command policy must permit `gcloud logging read`.
+`gcp_log_download` accepts the same query inputs. Both GCP tools select `mcp-relay-proxy` through `spec.upstream`. Set `upstream.mcp-relay-proxy.endpoint` to the relay's HTTP address. To migrate an existing config, move the URL from `middleware.command_relay_endpoint` to this upstream entry and add `spec.upstream: mcp-relay-proxy` to each relay command step. The relay command policy must permit `gcloud logging read`, and the returned `artifact.vm_path` must be readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The HTTP URL is valid for one successful download within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
 
 #### Upstream metadata on forwarded MCP calls
 
@@ -473,15 +479,15 @@ virtual_tools:
 
 #### Kubernetes and Flink troubleshooting
 
-Add the example entries to `virtual_tools` in the generated server's `config.yaml`. The basic example lists Deployments, StatefulSets and Pods separately and provides individual `describe` and `get_*_yaml` tools for Deployment, Pod and Service. Both examples expose `namespace` in each tool's input schema. YAML anchors share the allowed values between the schemas and the runtime checks. Install `kubectl` and, for the Envoy route tool, `egctl` where the MCP server runs. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
+Add the example entries to `virtual_tools` in the generated server's `config.yaml` and set `upstream.mcp-relay-proxy.endpoint`. The basic and Flink command steps select that relay through `spec.upstream`. Install `kubectl` and, for the Envoy route tool, `egctl` on the relay execution host. Start Relay Server with `MCP_RELAY_COMMAND_ENV_KUBECONFIG="$HOME/.kube/config.gke.myproject_automation"` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL=1`. Relay expands each requested value using its execution environment and matches it against the corresponding exported command value. The basic example lists Deployments, StatefulSets and Pods separately and provides individual `describe` and `get_*_yaml` tools for Deployment, Pod and Service. Both examples expose `namespace` in each tool's input schema. YAML anchors share the allowed values between the schemas and the runtime checks. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
 
 The DNS probe runs `nslookup` for a Service name or reads `/etc/resolv.conf` from the configured diagnostics Pod. Set the allowed probe namespace, Pod, container and cluster domain in the recipe, and scope the probe credential to the intended Pod and `pods/exec`. The Envoy route tool takes its own `namespace` and `pod` and uses `egctl` to port-forward to the configured proxy's admin endpoint. [Kubernetes DNS diagnostics](https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/) · [Envoy Gateway egctl](https://gateway.envoyproxy.io/docs/tasks/operations/egctl/)
 
-For distroless workloads, install the [restricted container profile](./pkg/generator/skills/virtual-tool-creator/resources/k8s-dns-ephemeral-profile.yaml) at `/etc/mcpfather/k8s-dns-ephemeral-profile.yaml` and explicitly enable `k8s_basic_dns_lookup_ephemeral`. Use kubectl 1.32 or later and configure the dedicated debug kubeconfig with access to the intended Pods, the `pods/ephemeralcontainers` subresource, and attach and log access for the debug session. Supply the target Pod's `namespace` and `pod` plus the Service `name`. Set `service_namespace` when the Service lives in another namespace. The tool attaches non-interactively and runs a single DNS lookup in the Pod's network. [Kubernetes ephemeral container diagnostics](https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/#debugging-with-an-ephemeral-debug-container)
+For distroless workloads, explicitly enable `k8s_basic_dns_lookup_ephemeral` and grant the configured kubeconfig access to the intended Pods, the `pods/ephemeralcontainers` subresource, and attach and log access for the debug session. The tool uses kubectl's built-in restricted profile with a non-root BusyBox image. Supply the target Pod's `namespace` and `pod` plus the Service `name`. Set `service_namespace` when the Service lives in another namespace. The tool attaches non-interactively and runs a single DNS lookup in the Pod's network. [Kubernetes ephemeral container diagnostics](https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/#debugging-with-an-ephemeral-debug-container)
 
 `k8s_basic_pod_logs` requires either `pod` or `deployment`. When given a Deployment, kubectl selects one of its Pods. The default namespace is `workloads`, and `previous: true` reads the previous container instance. Both this tool and `k8s_flink_operator_logs` default to the last 30 minutes and 200 lines. Use `lookback_minutes`, `tail_lines`, `limit_bytes` and `timestamps` to control the output, or supply a UTC `start_time` for a specific starting timestamp. [kubectl logs reference](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_logs/)
 
-The Flink example groups FlinkDeployment and FlinkSessionJob listings, FlinkDeployment details, and operator logs. The operator's `namespace` and `deployment` default to `flink-operator` and `flink-kubernetes-operator`. The Flink apply and delete tools are disabled by default. Each uses a dedicated write credential and the single reviewed `FlinkDeployment` manifest at the configured local path. Enable each operation explicitly after setting its manifest and namespace. Delete submits the request without waiting for Flink reconciliation to finish. [Flink diagnostic and lifecycle YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml)
+The Flink example groups FlinkDeployment and FlinkSessionJob listings, FlinkDeployment details, and operator logs. The operator's `namespace` and `deployment` default to `flink-operator` and `flink-kubernetes-operator`. The Flink apply and delete tools are disabled by default. Both use the reviewed `FlinkDeployment` manifest at the configured path on the relay execution host. Enable each operation explicitly after setting its manifest, namespace, and the required write access for the configured kubeconfig. Delete submits the request without waiting for Flink reconciliation to finish. [Flink diagnostic and lifecycle YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml)
 
 ## Generated MCP Server - Agent Integration
 

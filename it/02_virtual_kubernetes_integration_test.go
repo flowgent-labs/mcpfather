@@ -2,10 +2,14 @@ package tests
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,41 +22,92 @@ import (
 const (
 	kubernetesToolExample = "k8s-basic-diagnosis-example-config.yaml"
 	flinkLifecycleExample = "k8s-flink-diagnosis-example-config.yaml"
-	kubernetesFixtureLog  = "MCPFATHER_KUBERNETES_TOOL_FIXTURE_LOG"
+	fixtureKubeconfig     = "$HOME/.kube/config.gke.myproject_automation"
+	fixtureTraceEnv       = "MCPFATHER_KUBERNETES_FIXTURE_TRACE"
 )
 
 type kubernetesInvocation struct {
-	Args       []string
-	Kubeconfig string
+	Args         []string
+	Kubeconfig   string
+	KubeLogLevel string
+	FixtureLabel string
 }
 
-func TestScenario_KubernetesToolCLI(t *testing.T) {
-	trace := os.Getenv(kubernetesFixtureLog)
+var fixtureRelayVariable = regexp.MustCompile(`\$\$|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*`)
+
+func kubernetesFixtureOutput(args []string) json.RawMessage {
+	switch {
+	case slices.Contains(args, "configmap/settings"):
+		return json.RawMessage(`{"metadata":{"name":"settings","resourceVersion":"42"},"data":{"logging":"mock-private-value"},"binaryData":{"bundle":"AA=="}}`)
+	case slices.Contains(args, "service/api"):
+		return json.RawMessage(`{"metadata":{"name":"api"}}`)
+	case slices.Contains(args, "endpointslices.discovery.k8s.io"):
+		return json.RawMessage(`{"items":[{"endpoints":[{"addresses":["10.0.0.42"],"conditions":{"ready":true}}]}]}`)
+	default:
+		return json.RawMessage(`{"fixture":"ok"}`)
+	}
+}
+
+func TestScenario_KubernetesRelayProcess(t *testing.T) {
+	trace := os.Getenv(fixtureTraceEnv)
 	if trace == "" {
 		return
 	}
-	args := os.Args[3:]
 	logFile, err := os.OpenFile(trace, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.NewEncoder(logFile).Encode(kubernetesInvocation{Args: args, Kubeconfig: os.Getenv("KUBECONFIG")}); err != nil {
-		t.Fatal(err)
+	args := os.Args[3:]
+	writeErr := json.NewEncoder(logFile).Encode(kubernetesInvocation{
+		Args: args, Kubeconfig: os.Getenv("KUBECONFIG"), KubeLogLevel: os.Getenv("KUBE_LOG_LEVEL"),
+		FixtureLabel: os.Getenv("RELAY_FIXTURE_LABEL"),
+	})
+	if closeErr := logFile.Close(); closeErr != nil || writeErr != nil {
+		t.Fatalf("write fixture trace: %v, close: %v", writeErr, closeErr)
 	}
-	if err := logFile.Close(); err != nil {
+	if _, err := os.Stdout.Write(kubernetesFixtureOutput(args)); err != nil {
 		t.Fatal(err)
-	}
-	switch {
-	case slices.Contains(args, "configmap/settings"):
-		fmt.Println(`{"metadata":{"name":"settings","resourceVersion":"42"},"data":{"logging":"mock-private-value"},"binaryData":{"bundle":"AA=="}}`)
-	case slices.Contains(args, "service/api"):
-		fmt.Println(`{"metadata":{"name":"api"}}`)
-	case slices.Contains(args, "endpointslices.discovery.k8s.io"):
-		fmt.Println(`{"items":[{"endpoints":[{"addresses":["10.0.0.42"],"conditions":{"ready":true}}]}]}`)
-	default:
-		fmt.Println(`{"fixture":"ok"}`)
 	}
 	os.Exit(0)
+}
+
+func relayFixtureKubeconfig(trace string) string {
+	return filepath.Join(filepath.Dir(trace), "relay-home") + strings.TrimPrefix(fixtureKubeconfig, "$HOME")
+}
+
+func kubernetesRelayFixtureEnv(params pipeline.CommandParams, trace string) ([]string, bool) {
+	if !slices.Contains([]string{"kubectl", "egctl"}, params.Command) {
+		return nil, false
+	}
+	env := []string{"MCPFATHER_IT_LOCAL_ONLY=1", fixtureTraceEnv + "=" + trace}
+	home := filepath.Join(filepath.Dir(trace), "relay-home")
+	exported := map[string]string{
+		"KUBECONFIG":          relayFixtureKubeconfig(trace),
+		"KUBE_LOG_LEVEL":      "1",
+		"LABEL":               "diagnostic fixture",
+		"RELAY_FIXTURE_LABEL": "prefix-diagnostic fixture/diagnostic fixture",
+	}
+	for key, value := range params.Env {
+		known := true
+		expanded := fixtureRelayVariable.ReplaceAllStringFunc(value, func(token string) string {
+			if token == "$$" {
+				return "$"
+			}
+			name := strings.Trim(token[1:], "{}")
+			if name == "HOME" {
+				return home
+			}
+			replacement, found := exported[name]
+			known = known && found
+			return replacement
+		})
+		want, allowed := exported[key]
+		if !known || !allowed || expanded != want {
+			return nil, false
+		}
+		env = append(env, key+"="+expanded)
+	}
+	return env, true
 }
 
 func loadKubernetesTools(t *testing.T, example string) *config.Config {
@@ -91,10 +146,6 @@ func loadKubernetesDiagnostics(t *testing.T) *config.Config {
 
 func kubernetesFixtureTools(t *testing.T, cfg *config.Config) (map[string]pipeline.VirtualToolEntry, string) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	trace := filepath.Join(t.TempDir(), "invocations.jsonl")
 	for _, tool := range cfg.VirtualTools {
 		for _, step := range tool.Pipeline {
@@ -102,17 +153,17 @@ func kubernetesFixtureTools(t *testing.T, cfg *config.Config) (map[string]pipeli
 				continue
 			}
 			spec := step.Spec.Command
-			if !slices.Contains([]string{"kubectl", "egctl"}, spec.Command) || spec.Mode != "" || spec.Env["KUBECONFIG"] == "" {
+			if !slices.Contains([]string{"kubectl", "egctl"}, spec.Command) || spec.Mode != "jsonrpc2" ||
+				spec.Upstream != exampleRelayUpstream || spec.Env["KUBECONFIG"] == "" {
 				t.Fatalf("unexpected executable configuration in %s: %#v", tool.Name, spec)
 			}
-			spec.Args = append([]string{"-test.run=^TestScenario_KubernetesToolCLI$", "--", spec.Command}, spec.Args...)
-			spec.Command = exe
-			spec.Env[kubernetesFixtureLog] = trace
-			// Re-executing the test binary also runs TestMain.
-			spec.Env["MCPFATHER_IT_LOCAL_ONLY"] = "1"
 		}
 	}
-	e, err := engine.NewFromConfig(cfg, nil, nil)
+	transport, err := engine.NewHTTPCommandTransport(startKubernetesRelayFixture(t, trace))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.NewFromConfig(cfg, nil, exampleCommandUpstream{transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +176,45 @@ func kubernetesFixtureTools(t *testing.T, cfg *config.Config) (map[string]pipeli
 		tools[tool.Name] = tool
 	}
 	return tools, trace
+}
+
+func startKubernetesRelayFixture(t *testing.T, trace string) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pipeline.CommandRequest
+		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&req) != nil ||
+			req.JSONRPC != "2.0" || req.Method != pipeline.CommandMethod || req.ID == "" || req.Params.Output.Mode != "inline" {
+			http.Error(w, "expected an inline JSON-RPC command", http.StatusBadRequest)
+			return
+		}
+		reply := pipeline.CommandResponse{JSONRPC: "2.0", ID: req.ID}
+		env, ok := kubernetesRelayFixtureEnv(req.Params, trace)
+		if !ok {
+			reply.Error = &pipeline.CommandError{Code: -32000, Message: "command environment is not allowlisted",
+				Data: pipeline.CommandErrorData{ExitCode: -1, Reason: "permission_denied"}}
+			_ = json.NewEncoder(w).Encode(reply)
+			return
+		}
+		args := append([]string{"-test.run=^TestScenario_KubernetesRelayProcess$", "--", req.Params.Command}, req.Params.Args...)
+		cmd := exec.CommandContext(r.Context(), exe, args...)
+		cmd.Env = env
+		stdout, err := cmd.Output()
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "fixture command failed", http.StatusInternalServerError)
+			return
+		}
+		reply.Result = &pipeline.CommandResult{Stdout: stdout}
+		if err := json.NewEncoder(w).Encode(reply); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(relay.Close)
+	return relay.URL
 }
 
 func kubernetesTrace(t *testing.T, path string) []kubernetesInvocation {
@@ -148,19 +238,13 @@ func kubernetesTrace(t *testing.T, path string) []kubernetesInvocation {
 }
 
 func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
-	// Exercise the fixture with no local-only setting inherited from the parent.
-	t.Setenv("MCPFATHER_IT_LOCAL_ONLY", "")
-
 	kube := func(namespace string, args ...string) kubernetesInvocation {
 		return kubernetesInvocation{
-			Args:       append([]string{"kubectl", "--namespace=" + namespace, "--request-timeout=15s"}, args...),
-			Kubeconfig: "/etc/mcpfather/kube-diagnostics.conf",
+			Args: append([]string{"kubectl", "--namespace=" + namespace, "--request-timeout=15s"}, args...),
 		}
 	}
 	probe := func(args ...string) kubernetesInvocation {
-		call := kube("workloads", append([]string{"exec", "pod/mcp-diagnostics-0", "--container=diagnostics", "--pod-running-timeout=5s", "--"}, args...)...)
-		call.Kubeconfig = "/etc/mcpfather/kube-dns-probe.conf"
-		return call
+		return kube("workloads", append([]string{"exec", "pod/mcp-diagnostics-0", "--container=diagnostics", "--pod-running-timeout=5s", "--"}, args...)...)
 	}
 	for _, tc := range []struct {
 		name  string
@@ -197,8 +281,7 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 		{"k8s_basic_dns_resolver_config", map[string]any{"namespace": "workloads", "probe_container": "diagnostics"}, []kubernetesInvocation{probe("cat", "/etc/resolv.conf")}},
 		{"k8s_basic_gateway_routes", nil, []kubernetesInvocation{kube("workloads", "get", "gateways.gateway.networking.k8s.io,httproutes.gateway.networking.k8s.io", "-o", "wide")}},
 		{"k8s_basic_envoy_proxy_routes", map[string]any{"pod": "envoy-proxy-example-0"}, []kubernetesInvocation{{
-			Args:       []string{"egctl", "config", "envoy-proxy", "route", "--namespace=envoy-gateway-system", "envoy-proxy-example-0"},
-			Kubeconfig: "/etc/mcpfather/kube-envoy-diagnostics.conf",
+			Args: []string{"egctl", "config", "envoy-proxy", "route", "--namespace=envoy-gateway-system", "envoy-proxy-example-0"},
 		}}},
 		{"k8s_flink_list_deployments_and_session_jobs", nil, []kubernetesInvocation{kube("flink", "get", "flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org", "-o", "wide")}},
 		{"k8s_flink_describe_deployment", map[string]any{"name": "stream.v2"}, []kubernetesInvocation{kube("flink", "describe", "flinkdeployments.flink.apache.org/stream.v2")}},
@@ -217,6 +300,10 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			for i := range tc.want {
+				tc.want[i].Kubeconfig = relayFixtureKubeconfig(trace)
+				tc.want[i].KubeLogLevel = "1"
+			}
 			if got := kubernetesTrace(t, trace); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("CLI invocations = %#v, want %#v", got, tc.want)
 			}
@@ -231,6 +318,44 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 				assertJSONEqual(t, []byte(`{"exit_code":0,"stderr":"","truncated":false,"name":"settings","resource_version":"42","data_keys":["logging"],"binary_data_keys":["bundle"]}`), result.Content[0].Text)
 			}
 		})
+	}
+}
+
+func TestScenario_KubernetesRelayRejectsUnapprovedEnv(t *testing.T) {
+	cfg := loadKubernetesTools(t, kubernetesToolExample)
+	tool := cfg.VirtualTools[0]
+	for _, step := range tool.Pipeline {
+		if step.Kind == "command" {
+			step.Spec.Command.Env["KUBECONFIG"] = "$HOME/.kube/unapproved.conf"
+		}
+	}
+	tools, trace := kubernetesFixtureTools(t, cfg)
+	_, err := tools[tool.Name].Handler(t.Context(), nil)
+	var rpcErr *pipeline.CommandError
+	if !errors.As(err, &rpcErr) || rpcErr.Data.Reason != "permission_denied" {
+		t.Fatalf("expected environment policy denial, got %v", err)
+	}
+	if got := kubernetesTrace(t, trace); len(got) != 0 {
+		t.Fatalf("rejected relay request started a process: %#v", got)
+	}
+}
+
+func TestScenario_KubernetesRelayExpandsEnvValues(t *testing.T) {
+	cfg := loadKubernetesTools(t, kubernetesToolExample)
+	tool := cfg.VirtualTools[0]
+	for _, step := range tool.Pipeline {
+		if step.Kind == "command" {
+			step.Spec.Command.Env["RELAY_FIXTURE_LABEL"] = "prefix-$LABEL/${LABEL}"
+		}
+	}
+	tools, trace := kubernetesFixtureTools(t, cfg)
+	if _, err := tools[tool.Name].Handler(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	got := kubernetesTrace(t, trace)
+	if len(got) != 1 || got[0].Kubeconfig != relayFixtureKubeconfig(trace) ||
+		got[0].FixtureLabel != "prefix-diagnostic fixture/diagnostic fixture" {
+		t.Fatalf("unexpected child environment: %+v", got)
 	}
 }
 
@@ -306,8 +431,8 @@ func TestScenario_FlinkLifecycleTools(t *testing.T) {
 			}
 		}
 		want := []kubernetesInvocation{
-			{[]string{"kubectl", "--namespace=flink", "--request-timeout=25s", "apply", "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml"}, "/etc/mcpfather/kube-flink-lifecycle.conf"},
-			{[]string{"kubectl", "--namespace=flink", "--request-timeout=25s", "delete", "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml", "--ignore-not-found=true", "--wait=false"}, "/etc/mcpfather/kube-flink-lifecycle.conf"},
+			{Args: []string{"kubectl", "--namespace=flink", "--request-timeout=25s", "apply", "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml"}, Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1"},
+			{Args: []string{"kubectl", "--namespace=flink", "--request-timeout=25s", "delete", "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml", "--ignore-not-found=true", "--wait=false"}, Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1"},
 		}
 		if got := kubernetesTrace(t, trace); !reflect.DeepEqual(got, want) {
 			t.Fatalf("CLI invocations = %#v, want %#v", got, want)
@@ -363,9 +488,10 @@ func TestScenario_KubernetesEphemeralDNS(t *testing.T) {
 	for _, service := range []string{"api.flink.svc.cluster.local.", "api.workloads.svc.cluster.local."} {
 		want = append(want, kubernetesInvocation{
 			Args: []string{"kubectl", "--namespace=flink", "--request-timeout=50s", "debug", "pod/api-v2",
-				"--attach=true", "--quiet=true", "--profile=restricted", "--custom=/etc/mcpfather/k8s-dns-ephemeral-profile.yaml",
-				"--image=busybox:1.37.0", "--", "nslookup", service},
-			Kubeconfig: "/etc/mcpfather/kube-dns-debug.conf",
+				"--attach=true", "--quiet=true", "--profile=restricted",
+				"--image=cgr.dev/chainguard/busybox:latest", "--", "nslookup", service},
+			Kubeconfig:   relayFixtureKubeconfig(trace),
+			KubeLogLevel: "1",
 		})
 	}
 	if got := kubernetesTrace(t, trace); !reflect.DeepEqual(got, want) {

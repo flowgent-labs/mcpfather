@@ -1,5 +1,22 @@
 # Install the reviewed FlinkDeployment manifest and enable each operation explicitly.
 # The dedicated kubeconfig must grant write access only to the intended Flink resources.
+server:
+  auth:
+    oidc:
+      enabled: false
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+upstream:
+  mcp-relay-proxy:
+    endpoint: http://127.0.0.1:8080/
+
+native_tools: {} # Set expose to select native tools.
+
 virtual_tools:
   - name: k8s_flink_apply_deployment
     description: Apply the reviewed FlinkDeployment manifest in the flink namespace.
@@ -21,14 +38,18 @@ virtual_tools:
       - id: result
         kind: command
         spec:
-          command: kubectl
-          env: &lifecycle_credentials {KUBECONFIG: /etc/mcpfather/kube-flink-lifecycle.conf}
+          <<: &lifecycle_command
+            <<: &relay_command
+              mode: jsonrpc2
+              upstream: mcp-relay-proxy
+            command: kubectl
+            env: &kube_env {KUBECONFIG: '$HOME/.kube/config.gke.myproject_automation', KUBE_LOG_LEVEL: '1'}
+            timeout: 30s
           args:
             - &namespace_arg '--namespace={{.namespace}}'
             - &lifecycle_request_timeout --request-timeout=25s
             - apply
             - &manifest --filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml
-          timeout: &lifecycle_timeout 30s
       - &return_result
         id: done
         kind: return
@@ -44,10 +65,8 @@ virtual_tools:
       - id: result
         kind: command
         spec:
-          command: kubectl
-          env: *lifecycle_credentials
+          <<: *lifecycle_command
           args: [*namespace_arg, *lifecycle_request_timeout, delete, *manifest, --ignore-not-found=true, --wait=false]
-          timeout: *lifecycle_timeout
       - *return_result
 
   - name: k8s_flink_list_deployments_and_session_jobs
@@ -70,8 +89,9 @@ virtual_tools:
         kind: command
         spec:
           <<: &read_command
+            <<: *relay_command
             command: kubectl
-            env: {KUBECONFIG: /etc/mcpfather/kube-diagnostics.conf}
+            env: *kube_env
             timeout: 20s
           args: [*namespace_arg, &request_timeout --request-timeout=15s, get, 'flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org', -o, wide]
       - *return_result

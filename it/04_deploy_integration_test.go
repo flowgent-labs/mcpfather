@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -580,7 +581,7 @@ func TestDeploy_FullE2E(t *testing.T) {
 		"--set", "image.pullPolicy=IfNotPresent",
 		"--set", fmt.Sprintf("mcp_config.upstream.default.endpoint=%s", mockURL),
 		"--set", "mcp_config.native_tools.expose.register_all_tools_by_default=true",
-		"--wait", "--timeout", "60s",
+		"--timeout", "120s",
 	}
 	if out, err := exec.Command(helm, args...).CombinedOutput(); err != nil {
 		t.Fatalf("helm install failed: %v\n%s", err, out)
@@ -589,6 +590,11 @@ func TestDeploy_FullE2E(t *testing.T) {
 	t.Cleanup(func() {
 		exec.Command(helm, "uninstall", releaseName, "-n", ns, "--ignore-not-found", "--timeout=30s").Run()
 	})
+	if out, err := kubectlCmd("wait", "-n", ns, "--for=condition=Available",
+		"deployment.apps/"+k8sFullname, "--timeout=180s").CombinedOutput(); err != nil {
+		pods, _ := kubectlCmd("get", "pods", "-n", ns, "-o", "wide", "--request-timeout=15s").CombinedOutput()
+		t.Fatalf("generated deployment did not become available: %v\n%s\n%s", err, out, pods)
+	}
 
 	port, cancel := deployPortForward(t, kubectl, ns, k8sFullname, 8080)
 	defer cancel()
@@ -604,7 +610,9 @@ func TestDeploy_FullE2E(t *testing.T) {
 	}
 	result := mustDownloadResult(t, callNativeTool(t, baseURL, "DownloadReport", nil))
 	downloadURL, _ := result["url"].(string)
-	if result["name"] != "report.pdf" || result["size"] != float64(len(pdf)) || !strings.HasPrefix(downloadURL, baseURL+"/_/tfs/download/") {
+	name, _ := result["name"].(string)
+	if filepath.Ext(name) != ".pdf" || result["size"] != float64(len(pdf)) ||
+		!strings.HasPrefix(downloadURL, baseURL+"/_/tfs/download/DownloadReport/"+url.PathEscape(name)+"?token=") {
 		t.Fatalf("unexpected authenticated download metadata: %#v", result)
 	}
 	download, err := http.Get(downloadURL)
@@ -757,6 +765,9 @@ func TestDeploy_HelmDefaultValues_LintsAndInstalls(t *testing.T) {
 				t.Errorf("%s credential template missing %q", provider.name, want)
 			}
 		}
+		if provider.name == "gcp" && strings.Contains(out, "\nkind: Secret\n") {
+			t.Error("GCP CSI configuration must use SecretProviderClass without a static Secret")
+		}
 		if !strings.Contains(out, `- "/var/secret/`+secretFile+`"`) {
 			t.Errorf("%s uses a different application credential path", provider.name)
 		}
@@ -764,6 +775,25 @@ func TestDeploy_HelmDefaultValues_LintsAndInstalls(t *testing.T) {
 			t.Error("Vault Agent must own the credential mount")
 		}
 	}
+
+	t.Run("envoy_route_contract", func(t *testing.T) {
+		out := helmTemplate(t, helm, chartDir,
+			"fullnameOverride=mcp-verifier",
+			"ingress.envoy.enabled=true",
+			"ingress.envoy.gatewayClassName=envoy-gateway",
+			"service.port=8081",
+		)
+		for _, want := range []string{
+			"\nkind: Gateway\n", "\nkind: HTTPRoute\n",
+			"gatewayClassName: envoy-gateway",
+			"parentRefs:\n    - name: mcp-verifier",
+			"backendRefs:\n        - name: mcp-verifier\n          port: 8081",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("Envoy route template missing %q", want)
+			}
+		}
+	})
 
 	t.Run("unsupported_providers", func(t *testing.T) {
 		for _, tc := range []struct{ settings, want string }{
@@ -1019,11 +1049,13 @@ func TestDeploy_IngressEnvoy_HasGatewayAndRoute(t *testing.T) {
 		"--set", "mcp_config.upstream.default.endpoint=http://httpbin.org/anything",
 	)
 
-	gwOut, err := kubectlCmd("get", "gateway", "-n", ns,
-		"-l", fmt.Sprintf("app.kubernetes.io/instance=%s", releaseName),
-		"-o", "jsonpath={.items[0].metadata.name}",
-	).CombinedOutput()
-	if err != nil || len(strings.TrimSpace(string(gwOut))) == 0 {
-		t.Logf("Gateway/HTTPRoute may not be available (Gateway API CRDs not installed): %v", err)
+	for _, resource := range []string{"gateway", "httproute"} {
+		out, err := kubectlCmd("get", resource, "-n", ns,
+			"-l", fmt.Sprintf("app.kubernetes.io/instance=%s", releaseName),
+			"-o", "jsonpath={.items[0].metadata.name}",
+		).CombinedOutput()
+		if err != nil || len(strings.TrimSpace(string(out))) == 0 {
+			t.Fatalf("expected the deployed %s in %s: %v\n%s", resource, ns, err, out)
+		}
 	}
 }

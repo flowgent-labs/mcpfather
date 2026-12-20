@@ -20,18 +20,21 @@ import (
 func TestMain(m *testing.M) {
 	// HTTP fixtures and Helm rendering can run without bootstrapping a cluster.
 	if os.Getenv("MCPFATHER_IT_LOCAL_ONLY") == "1" {
-		os.Exit(m.Run())
+		code := m.Run()
+		removeSharedKeycloak()
+		cleanupSharedMockOIDCProviders()
+		os.Exit(code)
 	}
 	cleanupStaleITResources()
 	autoSetup()
 	probeEnvironment()
 	code := m.Run()
+	removeSharedKeycloak()
 	cleanupStaleITResources()
 	os.Exit(code)
 }
 
 func cleanupStaleITResources() {
-	_ = exec.Command("/bin/docker", "rm", "-f", "mcpfather-keycloak").Run()
 	cleanupSharedMockOIDCProviders()
 	cleanupStaleTempProcesses()
 }
@@ -419,7 +422,7 @@ func probeEnvironment() {
 	ttyPrintf("  │ %s %-12s %s reachable\n", mark(netOK), "internet", internetTarget)
 	ttyPrintf("  ├── Tools ─────────────────────────────────────────────────────┤\n")
 
-	dockerOK, dockerDetail := probeLive("docker ps", []string{"/bin/docker", "ps"})
+	dockerOK, dockerDetail := probeLive("docker ps", []string{"docker", "ps"})
 	ttyPrintf("  │ %s %-12s %s\n", mark(dockerOK), "docker", dockerDetail)
 
 	kubectlOK, kubectlDetail := probeLive("kubectl get ns", []string{"kubectl", "get", "ns"})

@@ -173,7 +173,7 @@ func TestCommandJSONRPCFileMove(t *testing.T) {
 
 func TestCommandJSONRPCFileRequiresTFS(t *testing.T) {
 	spec := pipeline.CommandSpec{Mode: "jsonrpc2", Command: "sample",
-		Output: pipeline.CommandOutput{Mode: "file", Path: "target.log"}}
+		OutputMode: "file"}
 	transport := testCommandTransport(func(context.Context, pipeline.CommandRequest) (pipeline.CommandResponse, error) {
 		t.Fatal("command reached the relay with no artifact store")
 		return pipeline.CommandResponse{}, nil

@@ -55,10 +55,14 @@ func logHTTP(next http.Handler) http.Handler {
 		if sid == "" {
 			sid = "-"
 		}
+		requestURI := r.URL.RequestURI()
+		if strings.HasPrefix(r.URL.Path, "/_/tfs/download/") {
+			requestURI = r.URL.EscapedPath()
+		}
 
 		// Log request progressively
 		if v >= 4 {
-			reqLog := fmt.Sprintf("%s [http] sid=%s --> %s %s", start.Format(time.RFC3339), sid, r.Method, r.URL.RequestURI())
+			reqLog := fmt.Sprintf("%s [http] sid=%s --> %s %s", start.Format(time.RFC3339), sid, r.Method, requestURI)
 			reqLog += fmt.Sprintf(" headers=%s", mcputils.HTTPHeaderNames(r.Header))
 			fmt.Fprintln(os.Stderr, reqLog)
 		}
@@ -88,7 +92,7 @@ func logHTTP(next http.Handler) http.Handler {
 
 		// Log response
 		if v >= 1 {
-			fmt.Fprintf(os.Stderr, "%s [http] sid=%s <-- %d %s %s (%s)\n", time.Now().Format(time.RFC3339), sid, lw.status, r.Method, r.URL.RequestURI(), time.Since(start).Round(time.Millisecond))
+			fmt.Fprintf(os.Stderr, "%s [http] sid=%s <-- %d %s %s (%s)\n", time.Now().Format(time.RFC3339), sid, lw.status, r.Method, requestURI, time.Since(start).Round(time.Millisecond))
 		}
 	})
 }
@@ -183,7 +187,7 @@ func printDefaultConfigYAML() {
 	fmt.Println("  # Built-in REST API for binary file transfer, separate from the")
 	fmt.Println("  # JSON-RPC 2.0 control plane at /mcp.")
 	fmt.Println("  # Upload:   POST /_/tfs/upload/{uuid}")
-	fmt.Println("  # Download: GET  /_/tfs/download/{uuid}")
+	fmt.Println("  # Download: GET  /_/tfs/download/{tool}/{filename}?token=...")
 	fmt.Println("  # Files stored under ~/." + "{{.ServiceName}}" + "/tfs/{download,upload}/")
 	fmt.Println("  tfs:")
 	fmt.Println("    enabled: true")

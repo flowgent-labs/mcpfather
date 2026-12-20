@@ -1,4 +1,21 @@
 # Configure the dedicated kubeconfig files and fixed targets for your cluster.
+server:
+  auth:
+    oidc:
+      enabled: false
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+upstream:
+  mcp-relay-proxy:
+    endpoint: http://127.0.0.1:8080/
+
+native_tools: {} # Set expose to select native tools.
+
 virtual_tools:
   - name: k8s_basic_list_deployments
     description: List Deployments in an approved namespace.
@@ -20,8 +37,11 @@ virtual_tools:
         kind: command
         spec:
           <<: &read_command
+            <<: &relay_command
+              mode: jsonrpc2
+              upstream: mcp-relay-proxy
             command: kubectl
-            env: {KUBECONFIG: /etc/mcpfather/kube-diagnostics.conf}
+            env: &kube_env {KUBECONFIG: '$HOME/.kube/config.gke.myproject_automation', KUBE_LOG_LEVEL: '1'}
             timeout: 20s
           args: [&namespace_arg '--namespace={{.namespace}}', &request_timeout '--request-timeout=15s', get, deployments.apps, -o, wide]
       - &return_result
@@ -377,8 +397,9 @@ virtual_tools:
         kind: command
         spec:
           <<: &probe_command
+            <<: *relay_command
             command: kubectl
-            env: {KUBECONFIG: /etc/mcpfather/kube-dns-probe.conf}
+            env: *kube_env
             timeout: 20s
           args:
             - &probe_namespace_arg '--namespace={{.probe.namespace}}'
@@ -415,7 +436,7 @@ virtual_tools:
           args: [*probe_namespace_arg, *request_timeout, exec, *probe_pod_arg, *probe_container_arg, *probe_running_timeout, --, cat, /etc/resolv.conf]
       - *return_result
 
-  # Enable explicitly after installing the profile and granting scoped Pod debug permissions.
+  # Enable explicitly after granting scoped Pod debug permissions.
   - name: k8s_basic_dns_lookup_ephemeral
     description: Attach a restricted temporary container to a Pod and resolve a Service DNS name from that Pod's network.
     enabled: false
@@ -455,8 +476,9 @@ virtual_tools:
       - id: result
         kind: command
         spec:
+          <<: *relay_command
           command: kubectl
-          env: {KUBECONFIG: /etc/mcpfather/kube-dns-debug.conf}
+          env: *kube_env
           timeout: 60s
           args:
             - *namespace_arg
@@ -466,8 +488,7 @@ virtual_tools:
             - --attach=true
             - --quiet=true
             - --profile=restricted
-            - --custom=/etc/mcpfather/k8s-dns-ephemeral-profile.yaml
-            - --image=busybox:1.37.0
+            - --image=cgr.dev/chainguard/busybox:latest
             - --
             - nslookup
             - '{{.dns_name}}'
@@ -508,8 +529,9 @@ virtual_tools:
       - id: result
         kind: command
         spec:
+          <<: *relay_command
           command: egctl
-          env: {KUBECONFIG: /etc/mcpfather/kube-envoy-diagnostics.conf}
+          env: *kube_env
           timeout: 20s
           parse: json
           args: [config, envoy-proxy, route, '--namespace={{.proxy.namespace}}', '{{.proxy.pod}}']

@@ -174,13 +174,6 @@ func NewVirtualEngine(registry engine.ToolRegistry) (*engine.Engine, error) {
 		if err := yaml.Unmarshal(data, tools); err != nil {
 			return nil, fmt.Errorf("decode virtual tools: %w", err)
 		}
-		if endpoint := cfg.Middleware.CommandRelayEndpoint; endpoint != "" {
-			transport, err := engine.NewHTTPCommandTransport(endpoint)
-			if err != nil {
-				return nil, fmt.Errorf("middleware.command_relay_endpoint: %w", err)
-			}
-			engine.RegisterCommandTransport(transport)
-		}
 	}
 	return engine.NewFromConfig(tools, registry, &NamedUpstreamHTTPClient{})
 }
@@ -594,22 +587,23 @@ func staticUpstreamToken(cfg StaticAuthConfig) string {
 
 // GetUpstreamCookie returns the static cookie from the default backend config.
 func GetUpstreamCookie() string {
-	cfg := GetConfig()
-	if cfg != nil {
-		d, ok := cfg.Upstream["default"]
-		if !ok {
-			return ""
-		}
-		if d.Auth.Static.CookieToken != "" {
-			return d.Auth.Static.CookieToken
-		}
-		if d.Auth.Static.CookieTokenFile != "" {
-			if data, err := os.ReadFile(d.Auth.Static.CookieTokenFile); err == nil {
-				return strings.TrimSpace(string(data))
-			}
-		}
+	if cfg := GetConfig(); cfg != nil {
+		cookie, _ := staticUpstreamCookie(cfg.Upstream["default"].Auth.Static)
+		return cookie
 	}
 	return ""
+}
+
+func staticUpstreamCookie(cfg StaticAuthConfig) (string, bool) {
+	if cfg.CookieToken != "" {
+		return cfg.CookieToken, true
+	}
+	if cfg.CookieTokenFile != "" {
+		if data, err := os.ReadFile(cfg.CookieTokenFile); err == nil {
+			return strings.TrimSpace(string(data)), true
+		}
+	}
+	return "", false
 }
 
 // GetNamedUpstreamEndpoint returns the endpoint for a named backend upstream.
@@ -629,15 +623,8 @@ func GetNamedUpstreamCookie(name string) string {
 	if cfg == nil {
 		return ""
 	}
-	if u, ok := cfg.Upstream[name]; ok {
-		if u.Auth.Static.CookieToken != "" {
-			return u.Auth.Static.CookieToken
-		}
-		if u.Auth.Static.CookieTokenFile != "" {
-			if data, err := os.ReadFile(u.Auth.Static.CookieTokenFile); err == nil {
-				return strings.TrimSpace(string(data))
-			}
-		}
+	if cookie, ok := staticUpstreamCookie(cfg.Upstream[name].Auth.Static); ok {
+		return cookie
 	}
 	return GetUpstreamCookie()
 }

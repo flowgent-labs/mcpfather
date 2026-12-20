@@ -1,16 +1,32 @@
-middleware:
-  command_relay_endpoint: http://127.0.0.1:8080/
+server:
+  auth:
+    oidc:
+      enabled: false
+  tfs:
+    enabled: true
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+upstream:
+  mcp-relay-proxy:
+    endpoint: http://127.0.0.1:8080/
+
+native_tools: {} # Set expose to select native tools.
 
 virtual_tools:
   - name: gcp_log_query
-    description: Query Cloud Logging by time range and optional GKE workload filters, and return a local JSON artifact.
+    description: Query Cloud Logging by time range and optional GKE workload filters, and return a TFS artifact address.
     input_schema: &gcp_log_input
       type: object
       properties:
         filter:
           type: string
           description: Additional Cloud Logging filter expression. Use an empty string to include all severities.
-          default: 'severity>=ERROR'
+          default: 'severity>=WARNING'
         pod_name:
           type: string
           description: Exact GKE Pod name. Omit to match any Pod.
@@ -75,8 +91,10 @@ virtual_tools:
         kind: command
         spec: &read_gcp_logs
           mode: jsonrpc2
+          upstream: mcp-relay-proxy
           shell: bash
           command: gcloud
+          env: {KUBE_LOG_LEVEL: '1'}
           args:
             - logging
             - read
@@ -88,11 +106,7 @@ virtual_tools:
             - '{{.query.filter}}'
           timeout: 60s
           parse: json
-          output:
-            mode: file
-            workdir: /var/lib/mcpfather/artifacts
-            path: 'gcp-logs/{{.request_id}}.json'
-            max_bytes: 134217728
+          output_mode: file
       - id: done
         kind: return
         spec:
@@ -106,13 +120,7 @@ virtual_tools:
       - *build_gcp_log_query
       - id: logs
         kind: command
-        spec:
-          <<: *read_gcp_logs
-          output:
-            mode: file
-            path: 'gcp-logs/{{.request_id}}.json'
-            filename: '{{.mcp_request_id}}_{{.timestamp}}.json'
-            max_bytes: 134217728
+        spec: *read_gcp_logs
       - id: done
         kind: return
         spec:

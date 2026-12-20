@@ -109,7 +109,7 @@ The first path segment after `$` resolves to:
 - Without `parse: json`, the response body is kept as a raw text string
 - Parsed JSON enables dot-path access: `$stepId.field.subfield`
 - HTTP steps return `{body, headers}`. Read payload fields through `$stepId.body` and response headers through `$stepId.headers`; single-value headers are strings and multi-value headers are arrays (for example, `$csrfBootstrap.headers.Set-Cookie`).
-- Command steps accept an argument array with scalar templates such as `{{.input.filter}}`. File output with a workdir puts the final path in `$stepId.artifact.local_path`. JSON-RPC file output with a workdir also exposes the parsed content in `$stepId.stdout`. With TFS enabled, omit the workdir for JSON-RPC file output and return `$stepId.artifact.url` to give the client the TFS download address. See the [GCP log tools example](resources/gcp-log-query-example-config.yaml).
+- Command steps accept an argument array with scalar templates such as `{{.input.filter}}`. With `mode: jsonrpc2`, select a relay through `spec.upstream` and configure its endpoint under `upstream`. Set `output_mode: file` to copy the relay artifact into the tool's TFS download directory while preserving the source extension. Return `$stepId.artifact.url` to give the client the TFS download address. Existing configurations with `output.workdir` expose the file path in `$stepId.artifact.local_path` and, in JSON-RPC mode, the parsed content in `$stepId.stdout`. See the [GCP log tools example](resources/gcp-log-query-example-config.yaml).
 
 ---
 

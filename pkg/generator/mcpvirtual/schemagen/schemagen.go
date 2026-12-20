@@ -300,9 +300,11 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 	props := schema["properties"].(Schema)
 	props["shell"] = Schema{"type": "string", "enum": []string{"bash", "powershell", "cmd"}, "default": "bash"}
 	props["mode"] = Schema{"type": "string", "enum": []string{"direct", "jsonrpc2"}, "default": "direct"}
+	props["upstream"] = Schema{"type": "string", "pattern": pipeline.CommandUpstreamPattern}
 	props["parse"] = Schema{"type": "string", "enum": []string{"json", "text"}, "default": "text"}
 	props["command"] = Schema{"type": "string", "pattern": `^[^$]+$`, "minLength": 1}
 	props["timeout"] = Schema{"type": "string", "default": "60s", "minLength": 1}
+	props["output_mode"] = Schema{"type": "string", "enum": []string{"inline", "file"}}
 	name := "CommandOutput"
 	if renamed, ok := renames[name]; ok {
 		name = renamed
@@ -314,15 +316,26 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 	fields["workdir"] = Schema{"type": "string", "minLength": 1}
 	fields["max_bytes"] = Schema{"type": "integer", "minimum": 1, "default": pipeline.CommandFileMaxBytes}
 	output["if"] = Schema{"required": []string{"mode"}, "properties": Schema{"mode": Schema{"const": "file"}}}
-	output["then"] = Schema{"required": []string{"path"}}
+	output["then"] = Schema{
+		"if":   Schema{"required": []string{"workdir"}},
+		"then": Schema{"required": []string{"path"}},
+	}
+	output["else"] = Schema{"not": Schema{"required": []string{"filename"}}}
+	schema["not"] = Schema{"required": []string{"output_mode", "output"}}
 	schema["if"] = Schema{"not": Schema{
 		"required":   []string{"mode"},
 		"properties": Schema{"mode": Schema{"const": "jsonrpc2"}},
 	}}
-	schema["then"] = Schema{"properties": Schema{"output": Schema{
-		"if":   output["if"],
-		"then": Schema{"required": []string{"workdir"}},
-	}}}
+	schema["then"] = Schema{
+		"not": Schema{"anyOf": []Schema{
+			{"required": []string{"upstream"}},
+			{"required": []string{"output_mode"}, "properties": Schema{"output_mode": Schema{"const": "file"}}},
+		}},
+		"properties": Schema{"output": Schema{
+			"if":   output["if"],
+			"then": Schema{"required": []string{"workdir"}},
+		}},
+	}
 }
 
 func buildKindConditionals(kinds []string, renames map[string]string) []Schema {
