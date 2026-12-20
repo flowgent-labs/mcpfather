@@ -84,6 +84,8 @@ func kubernetesFixtureTools(t *testing.T, cfg *config.Config) (map[string]pipeli
 			spec.Args = append([]string{"-test.run=^TestScenario_KubernetesToolCLI$", "--", spec.Command}, spec.Args...)
 			spec.Command = exe
 			spec.Env[kubernetesFixtureLog] = trace
+			// Re-executing the test binary also runs TestMain.
+			spec.Env["MCPFATHER_IT_LOCAL_ONLY"] = "1"
 		}
 	}
 	e, err := engine.NewFromConfig(cfg, nil, nil)
@@ -122,6 +124,9 @@ func kubernetesTrace(t *testing.T, path string) []kubernetesInvocation {
 }
 
 func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
+	// Exercise the fixture with no local-only setting inherited from the parent.
+	t.Setenv("MCPFATHER_IT_LOCAL_ONLY", "")
+
 	kube := func(namespace string, args ...string) kubernetesInvocation {
 		return kubernetesInvocation{
 			Args:       append([]string{"kubectl", "--namespace=" + namespace, "--request-timeout=15s"}, args...),
