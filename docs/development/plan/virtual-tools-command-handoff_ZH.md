@@ -7,16 +7,22 @@
 - 新会话先运行 `git status --short --branch`、`git log -8 --oneline` 和 `gh pr checks 37 --repo flowgent-labs/mcpfather`，以当前磁盘和 PR 的状态为准。
 - 保留用户已调整的诊断 YAML 文件名、工具前缀、namespace、凭据路径和禁用开关。涉及 Kubernetes 的额外部署验证使用现有 Colima default VM 的独立 namespace。
 
-## 已完成的工作
+## 已解决
 
-| 提交 | 内容 |
-| --- | --- |
-| `b5af46c2` | 在目标 worktree 恢复 command 节点、测试和诊断示例。原提交误暂存的嵌套 worktree 引用已排除。 |
-| `f348c93c` | 在生成的 native tool 和 pipeline HTTP 路径中合并出站 JSON-RPC `tools/call` 的 `params._meta.upstream`，保留已有 metadata 和其余请求字段。 |
-| `565e18ad` | 同步用户重命名的 Kubernetes 示例并规范工具前缀。 |
-| `36aa060c` | 给 GCP 和 Kubernetes 日志工具增加 workload 及时间参数，保留有用的默认值。 |
-| `a10bc60c` | 隔离 Kubernetes CLI 测试替身。CI 的子进程曾重新进入 `TestMain`，把 k3s 探测输出写进 ConfigMap 工具的 `stderr`。现在只有测试替身子进程显式启用本地模式，外层 CI 仍执行完整初始化。 |
-| `a3ff86a2` | 增加 `gcp_log_download`、可选 HTTP relay transport、使用 MCP 请求 ID 和环境时区的本地文件命名，以及生成服务 E2E。 |
+- [x] `b5af46c2` 恢复 command 节点、测试和 GCP、Kubernetes、Flink、Envoy 诊断示例。原提交误暂存的嵌套 worktree 引用已排除。
+- [x] `f348c93c` 在生成的原生工具和命名 HTTP 节点中合并出站 JSON-RPC `tools/call` 的 `params._meta.upstream`，保留已有 metadata、其余请求字段和 MCP 客户端响应格式。
+- [x] `565e18ad` 同步用户重命名的 Kubernetes 示例并规范工具前缀。
+- [x] `36aa060c` 给 GCP 和 Kubernetes 日志工具增加 workload 及时间参数，保留有用的默认值。
+- [x] `a10bc60c` 隔离 Kubernetes CLI 测试替身。CI 的子进程曾重新进入 `TestMain`，把 k3s 探测输出写进 ConfigMap 工具的 `stderr`。现在只有测试替身子进程显式启用本地模式，外层 CI 仍执行完整初始化。
+- [x] `a3ff86a2` 增加 `gcp_log_download`、可选 HTTP relay transport、使用 MCP 请求 ID 和环境时区的本地文件命名，以及使用本地 JSON-RPC Relay 替身的生成服务 E2E。
+
+## 待解决
+
+截至 2026-12-20 13:57（北京时间），PR 的远程 head 为 `4e4861ff`。
+
+- [ ] **确认 PR 最新提交的完整 CI 结果**。构建和单元测试已通过，集成测试仍在运行，后续 dirty artifact 构建及部署验证也待确认。[GitHub Actions 运行记录](https://github.com/flowgent-labs/mcpfather/actions/runs/50587983373)
+- [ ] **完成 PR 审批**。GitHub 显示仍需审批，PR 处于打开状态。[PR #37](https://github.com/flowgent-labs/mcpfather/pull/37)
+- [ ] **验证真实 GCP 日志下载**。已检阅的 `mcp-relay` 实现会拒绝 `gcloud logging read`。这项验证依赖支持该只读子命令的 Relay 版本，以及 MCPFather 可读取的共享产物路径。Relay 侧的改动在 MCPFather PR #37 范围之外。
 
 ## 配置和行为
 
@@ -29,9 +35,7 @@
 
 `output.path` 是 relay 的相对产物路径，使用独立的 command 请求 ID。proxy 响应中的 `artifact.vm_path` 是迁移源。启用 `output.filename` 后，在 MCPFather 本地 `output.workdir` 下用该模板生成文件名。示例为 `{{.mcp_request_id}}_{{.timestamp}}.json`，如 `download-42_20261220T131415123+05:30.json`。偏移取自 MCPFather 进程当前时区，Windows 使用无冒号偏移。CLI 调用使用生成的 command 请求 ID。可能越过目录的 ID 字符串会编码成安全的文件名片段。目标文件已存在时迁移报错并保留原文件。
 
-当前检阅的 `mcp-relay` 实现会拒绝 `gcloud logging read`。实际 GCP 下载需要允许该只读子命令的 Relay 版本，以及从 MCPFather 可读的共享产物路径。本次验证使用本地 JSON-RPC Relay 替身，用户明确要求本次工作范围为 MCPFather PR #37。
-
-## 验证和继续检查
+## 验证记录
 
 - 下载实现提交前已通过 `make test-ut`、三份示例 YAML 的 schema 校验、定向下载 E2E 和 109 项虚拟工具集成回归。下载 E2E 启动生成后的 HTTP MCP 服务，核对实际入站 ID、`TZ=Asia/Kolkata` 对应的 `+05:30`、独立 relay 路径、数字型 `next_cursor`、本地文件内容和源文件删除。
 - CI 修复提交 `a10bc60c` 的[全量 GitHub Actions](https://github.com/flowgent-labs/mcpfather/actions/runs/50586823338) 已通过，包括 Integration tests 和 dirty artifact 构建及部署验证。
