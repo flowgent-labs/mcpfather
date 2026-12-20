@@ -424,6 +424,61 @@ The QoS-style names communicate retry intent without promising application-level
 success. Omitted references use process-wide built-ins: pool limits `32/32/32`,
 disabled request timeout, and `max_retries: 0`.
 
+#### Command steps
+
+`kind: command` runs a fixed executable. Use `{{.input.field}}`, `{{.step_id.field}}`, or a foreach variable in `spec.args`. Each argument remains one argv element. `mode: direct` starts the process locally. For `mode: jsonrpc2`, register a `pipeline.CommandTransport` through `engine.RegisterCommandTransport` at startup. The transport dispatches `vtools/cmd/exec` and returns the response for the same request ID. `shell` describes the relay environment. The default timeout is `60s`.
+
+Inline output provides `exit_code`, `stdout`, and `stderr`. Each stream is capped at 1 MiB. A nonzero exit code still produces a step result. With `parse: json`, valid JSON is decoded and incomplete or invalid JSON is retained as text.
+
+File output provides `exit_code` and `artifact.local_path` under `output.workdir`. Use `{{.request_id}}` in the relative `output.path` to give each invocation its own file. An existing destination causes an error. The default file cap is 128 MiB. Direct mode streams stdout to the local artifact. JSON-RPC mode transfers the file from the relay's `artifact.vm_path` and exposes the local file content as `stdout` for jq. A command execution failure exposes `error.data` in the MCP tool error's structured content.
+
+`gcp_log_query` uses `gcloud` on the relay. Set `YOUR_GCP_PROJECT` and a writable local `output.workdir` before using it. The default query returns up to 1,000 entries at severity ERROR or higher from the last 60 minutes. Set `lookback_minutes` for a different window or provide `start_time` and `end_time` as UTC timestamps in `YYYY-MM-DDTHH:MM:SSZ` format. Pass an empty `filter` to include all severities. [Example YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) · [Cloud Logging time filters](https://docs.cloud.google.com/logging/docs/view/logging-query-language#timestamp)
+
+Use `pod_name`, `deployment_name`, and `namespace` to narrow the query to GKE container logs. `deployment_name` matches the Pod template label `deployment: <deployment-name>`, which Cloud Logging exposes as `labels."k8s-pod/deployment"`. Set that label in the workload's Pod template or adjust the label key in the example to match your cluster. [GKE log query examples](https://docs.cloud.google.com/logging/docs/view/query-library#container-queries)
+
+`gcp_log_download` accepts the same query inputs. Set `middleware.command_relay_endpoint` to the HTTP address of `mcp-relay-proxy` and configure the tool's local `output.workdir`. The relay writes to `output.path` and returns `artifact.vm_path`, which must be readable by MCPFather. The optional `output.filename` gives the moved file a local name. The download example uses `{{.mcp_request_id}}_{{.timestamp}}.json` and returns its path in `artifact.local_path`. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
+
+The timestamp includes milliseconds and the MCPFather process's local UTC offset, such as `download-42_20261220T131415123+05:30.json`. Windows filenames use a colon-free offset such as `+0530`. Request IDs that contain characters unsafe for a filename are encoded. CLI calls without an MCP request ID use the generated command request ID. The relay command policy must permit `gcloud logging read`.
+
+#### Upstream metadata on forwarded MCP calls
+
+When a native tool or an HTTP pipeline step sends a JSON-RPC 2.0 `tools/call` body, MCPFather sets `params._meta.upstream` to the selected upstream configuration key and retains the other metadata fields. Generated native tools use `default`. An HTTP step with `upstream: sonarqube` sends `"_meta":{"upstream":"sonarqube"}` inside `params`. The annotation is applied to the outbound body.
+
+```yaml
+upstream:
+  sonarqube:
+    endpoint: https://sonarqube-mcp.example.com
+virtual_tools:
+  - name: forward_sonarqube_call
+    input_schema:
+      type: object
+      required: [request]
+      properties:
+        request: {type: object, description: A JSON-RPC 2.0 tools/call request}
+    pipeline:
+      - id: sonar
+        kind: http
+        spec:
+          upstream: sonarqube
+          method: POST
+          path: /mcp
+          body: $input.request
+          parse: json
+      - id: done
+        kind: return
+        spec: {from: $sonar.body}
+```
+
+#### Kubernetes and Flink troubleshooting
+
+Add the example entries to `virtual_tools` in the generated server's `config.yaml`. The diagnostic pack covers workloads, current and previous Pod logs, events, Ingress, Service and EndpointSlice state, DNS, ConfigMap key inventories, Gateway API and Envoy routes, and Flink resources and operator logs. Requests can select `workloads` or `flink` where a namespace input is available. Update both the input enum and its jq check when adapting the allowed namespaces. Install `kubectl` and, for the Envoy route tool, `egctl` where the MCP server runs. [Diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
+
+Configure the dedicated kubeconfig paths and fixed Pod, container, and Deployment names in the example. Restrict the DNS probe credential to the named diagnostics Pod and its `pods/exec` subresource. The probe runs `nslookup` for a Service DNS name or reads `/etc/resolv.conf`. Set the DNS suffix to your cluster domain. The Envoy route tool uses `egctl` to port-forward to the configured proxy's admin endpoint. [Kubernetes DNS diagnostics](https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/) · [Envoy Gateway egctl](https://gateway.envoyproxy.io/docs/tasks/operations/egctl/)
+
+`k8s_basic_pod_logs` requires either `pod` or `deployment`. When given a Deployment, kubectl selects one of its Pods. The default namespace is `workloads`, and `previous: true` reads the previous container instance. Both this tool and `k8s_basic_flink_operator_logs` default to the last 30 minutes and 200 lines. Use `lookback_minutes` and `tail_lines` to adjust those limits, or supply a UTC `start_time` to set a specific starting timestamp. [kubectl logs reference](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_logs/)
+
+The Flink apply and delete tools are disabled by default. Each uses a dedicated write credential and the single reviewed `FlinkDeployment` manifest at the configured local path. Enable each operation explicitly after setting its manifest and namespace. Delete submits the request without waiting for Flink reconciliation to finish. [Flink lifecycle YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml)
+
 ## Generated MCP Server - Agent Integration
 
 ### OpenCode

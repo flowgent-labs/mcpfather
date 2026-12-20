@@ -24,8 +24,9 @@ type Config struct {
 // pipeline nodes bind policies by name; omitted bindings use built-in policies
 // registered by the generated MCP process.
 type MiddlewareConfig struct {
-	HTTPClientPool map[string]HTTPClientPoolConfig `yaml:"http_client_pool"`
-	Retry          map[string]RetryConfig          `yaml:"retry"`
+	HTTPClientPool       map[string]HTTPClientPoolConfig `yaml:"http_client_pool"`
+	Retry                map[string]RetryConfig          `yaml:"retry"`
+	CommandRelayEndpoint string                          `yaml:"command_relay_endpoint,omitempty"`
 }
 
 // HTTPClientPoolConfig controls one reusable outbound HTTP client/transport pool.

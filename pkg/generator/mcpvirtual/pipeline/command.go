@@ -1,0 +1,272 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	CommandMethod               = "vtools/cmd/exec"
+	CommandInlineMaxBytes       = 1 << 20
+	CommandFileMaxBytes   int64 = 128 << 20
+)
+
+// CommandSpec is the YAML spec for a command step.
+type CommandSpec struct {
+	Shell      string            `yaml:"shell,omitempty"`
+	Mode       string            `yaml:"mode,omitempty"`
+	Command    string            `yaml:"command" schema:"required"`
+	Args       []string          `yaml:"args,omitempty"`
+	Timeout    string            `yaml:"timeout,omitempty"`
+	Parse      string            `yaml:"parse,omitempty"`
+	Env        map[string]string `yaml:"env,omitempty"`
+	WorkingDir string            `yaml:"working_dir,omitempty"`
+	Output     CommandOutput     `yaml:"output,omitempty"`
+}
+
+type CommandOutput struct {
+	Mode     string `yaml:"mode,omitempty"`
+	Path     string `yaml:"path,omitempty"`
+	Workdir  string `yaml:"workdir,omitempty"`
+	MaxBytes int64  `yaml:"max_bytes,omitempty"`
+	Filename string `yaml:"filename,omitempty"`
+}
+
+type commandStep struct {
+	ID      string         `yaml:"id"`
+	Kind    string         `yaml:"kind"`
+	Spec    *CommandSpec   `yaml:"spec"`
+	Require *RequireConfig `yaml:"require,omitempty"`
+}
+
+// UnmarshalYAML keeps call arguments as a mapping and command arguments as an array.
+func (s *StepConfig) UnmarshalYAML(n *yaml.Node) error {
+	var header struct {
+		Kind string `yaml:"kind"`
+	}
+	if err := n.Decode(&header); err != nil {
+		return err
+	}
+	if header.Kind == "command" {
+		var step commandStep
+		if err := n.Decode(&step); err != nil {
+			return err
+		}
+		*s = StepConfig{ID: step.ID, Kind: step.Kind, Spec: StepSpec{Command: step.Spec}, Require: step.Require}
+		return nil
+	}
+	type plainStep StepConfig
+	return n.Decode((*plainStep)(s))
+}
+
+func (s StepConfig) MarshalYAML() (any, error) {
+	if s.Kind == "command" {
+		return commandStep{ID: s.ID, Kind: s.Kind, Spec: s.Spec.Command, Require: s.Require}, nil
+	}
+	type plainStep StepConfig
+	return plainStep(s), nil
+}
+
+// Normalize validates the static configuration and returns a copy with defaults.
+func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
+	if s == nil || strings.TrimSpace(s.Command) == "" || strings.ContainsAny(s.Command, "$\x00") || strings.Contains(s.Command, "{{") {
+		return CommandSpec{}, 0, fmt.Errorf("spec.command must be a fixed executable")
+	}
+	spec := *s
+	switch spec.Shell {
+	case "":
+		spec.Shell = "bash"
+	case "bash", "powershell", "cmd":
+	default:
+		return CommandSpec{}, 0, fmt.Errorf("invalid spec.shell %q", spec.Shell)
+	}
+	switch spec.Mode {
+	case "":
+		spec.Mode = "direct"
+	case "direct", "jsonrpc2":
+	default:
+		return CommandSpec{}, 0, fmt.Errorf("invalid spec.mode %q", spec.Mode)
+	}
+	switch spec.Parse {
+	case "":
+		spec.Parse = "text"
+	case "text", "json":
+	default:
+		return CommandSpec{}, 0, fmt.Errorf("invalid spec.parse %q", spec.Parse)
+	}
+	if spec.Timeout == "" {
+		spec.Timeout = "60s"
+	}
+	timeout, err := time.ParseDuration(spec.Timeout)
+	if err != nil || timeout <= 0 {
+		return CommandSpec{}, 0, fmt.Errorf("spec.timeout must be a positive duration")
+	}
+	for i, arg := range spec.Args {
+		if _, err := ExpandCommandTemplate(arg, func(string) (string, error) { return "", nil }); err != nil {
+			return CommandSpec{}, 0, fmt.Errorf("spec.args[%d]: %w", i, err)
+		}
+	}
+	for name, value := range spec.Env {
+		if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(value, 0) {
+			return CommandSpec{}, 0, fmt.Errorf("invalid spec.env entry %q", name)
+		}
+	}
+	if err := spec.Output.normalize(); err != nil {
+		return CommandSpec{}, 0, err
+	}
+	return spec, timeout, nil
+}
+
+func (o *CommandOutput) normalize() error {
+	switch o.Mode {
+	case "", "inline":
+		o.Mode = "inline"
+		if o.Filename != "" {
+			return fmt.Errorf("spec.output.filename requires file output")
+		}
+	case "file":
+		if strings.TrimSpace(o.Workdir) == "" || strings.ContainsRune(o.Workdir, 0) {
+			return fmt.Errorf("spec.output.workdir is required for file output")
+		}
+		if _, err := o.RenderPath("request_id"); err != nil {
+			return err
+		}
+		if o.Filename != "" {
+			if _, err := o.RenderFilename(context.Background(), "request_id", time.Unix(0, 0)); err != nil {
+				return err
+			}
+		}
+		if o.MaxBytes < 0 {
+			return fmt.Errorf("spec.output.max_bytes must be positive")
+		}
+		if o.MaxBytes == 0 {
+			o.MaxBytes = CommandFileMaxBytes
+		}
+	default:
+		return fmt.Errorf("invalid spec.output.mode %q", o.Mode)
+	}
+	return nil
+}
+
+// RenderPath returns a slash-separated path relative to both artifact directories.
+func (o CommandOutput) RenderPath(id string) (string, error) {
+	path, err := ExpandCommandTemplate(o.Path, func(name string) (string, error) {
+		if name == "request_id" {
+			return id, nil
+		}
+		return "", fmt.Errorf("only request_id is available in an output path")
+	})
+	if err != nil {
+		return "", fmt.Errorf("spec.output.path: %w", err)
+	}
+	if !fs.ValidPath(path) || path == "." || strings.ContainsAny(path, "\\:\x00") {
+		return "", fmt.Errorf("spec.output.path must be a relative file path within workdir")
+	}
+	if _, err := filepath.Localize(path); err != nil {
+		return "", fmt.Errorf("spec.output.path: %w", err)
+	}
+	return path, nil
+}
+
+var commandVariable = regexp.MustCompile(`^\.[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$`)
+
+// ExpandCommandTemplate substitutes only dotted variable names and never
+// evaluates a function, expression, or template appearing in a resolved value.
+func ExpandCommandTemplate(value string, resolve func(string) (string, error)) (string, error) {
+	var out strings.Builder
+	for {
+		prefix, rest, found := strings.Cut(value, "{{")
+		out.WriteString(prefix)
+		if !found {
+			return out.String(), nil
+		}
+		field, suffix, closed := strings.Cut(rest, "}}")
+		field = strings.TrimSpace(field)
+		if !closed || !commandVariable.MatchString(field) {
+			return "", fmt.Errorf("invalid template variable")
+		}
+		replacement, err := resolve(field[1:])
+		if err != nil {
+			return "", err
+		}
+		out.WriteString(replacement)
+		value = suffix
+	}
+}
+
+// CommandTransport dispatches a request and returns its matching response.
+// Implementations must honor ctx and can be called concurrently.
+type CommandTransport interface {
+	Send(ctx context.Context, req CommandRequest) (CommandResponse, error)
+}
+
+type CommandRequest struct {
+	JSONRPC string        `json:"jsonrpc"`
+	ID      string        `json:"id"`
+	Method  string        `json:"method"`
+	Params  CommandParams `json:"params"`
+}
+
+type CommandParams struct {
+	Shell      string               `json:"shell"`
+	Command    string               `json:"command"`
+	Args       []string             `json:"args"`
+	Timeout    string               `json:"timeout"`
+	Parse      string               `json:"parse"`
+	Env        map[string]string    `json:"env,omitempty"`
+	WorkingDir string               `json:"working_dir,omitempty"`
+	Output     CommandRequestOutput `json:"output"`
+}
+
+type CommandRequestOutput struct {
+	Mode     string `json:"mode"`
+	Path     string `json:"path,omitempty"`
+	MaxBytes int64  `json:"max_bytes,omitempty"`
+}
+
+type CommandResponse struct {
+	JSONRPC string         `json:"jsonrpc"`
+	ID      string         `json:"id"`
+	Result  *CommandResult `json:"result,omitempty"`
+	Error   *CommandError  `json:"error,omitempty"`
+}
+
+type CommandResult struct {
+	ExitCode  int              `json:"exit_code"`
+	Stdout    json.RawMessage  `json:"stdout,omitempty"`
+	Stderr    string           `json:"stderr,omitempty"`
+	Truncated bool             `json:"truncated,omitempty"`
+	Artifact  *CommandArtifact `json:"artifact,omitempty"`
+}
+
+type CommandArtifact struct {
+	HostPath   string `json:"host_path,omitempty"`
+	VMPath     string `json:"vm_path"`
+	LineCount  int64  `json:"line_count"`
+	SizeBytes  int64  `json:"size_bytes"`
+	Truncated  bool   `json:"truncated"`
+	NextCursor any    `json:"next_cursor,omitempty"`
+}
+
+type CommandError struct {
+	Code    int              `json:"code"`
+	Message string           `json:"message"`
+	Data    CommandErrorData `json:"data"`
+}
+
+func (e *CommandError) Error() string { return e.Message }
+
+type CommandErrorData struct {
+	ExitCode int    `json:"exit_code"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+	Reason   string `json:"reason"`
+}

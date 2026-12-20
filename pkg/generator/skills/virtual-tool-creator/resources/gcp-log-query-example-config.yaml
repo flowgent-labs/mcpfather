@@ -1,0 +1,118 @@
+middleware:
+  command_relay_endpoint: http://127.0.0.1:8080/
+
+virtual_tools:
+  - name: gcp_log_query
+    description: Query Cloud Logging by time range and optional GKE workload filters, and return a local JSON artifact.
+    input_schema: &gcp_log_input
+      type: object
+      properties:
+        filter:
+          type: string
+          description: Additional Cloud Logging filter expression. Use an empty string to include all severities.
+          default: 'severity>=ERROR'
+        pod_name:
+          type: string
+          description: Exact GKE Pod name. Omit to match any Pod.
+          maxLength: 253
+        deployment_name:
+          type: string
+          description: Exact Deployment name recorded in the Pod template's deployment label. Omit to match any Deployment.
+          maxLength: 63
+        namespace:
+          type: string
+          description: GKE namespace. Omit to search all namespaces.
+          maxLength: 63
+        start_time:
+          type: string
+          description: Inclusive UTC timestamp (YYYY-MM-DDTHH:MM:SSZ). Defaults to the end time minus lookback_minutes.
+        end_time:
+          type: string
+          description: Exclusive UTC timestamp (YYYY-MM-DDTHH:MM:SSZ). Defaults to now.
+        lookback_minutes: {type: integer, minimum: 1, default: 60}
+        limit: {type: integer, minimum: 1, maximum: 1000, default: 1000}
+      additionalProperties: false
+    pipeline:
+      - &build_gcp_log_query
+        id: query
+        kind: jq
+        spec:
+          from: $input
+          expr: |
+            def timestamp:
+              if . == null then null
+              elif type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+              then fromdateiso8601
+              else error("expected a UTC timestamp in YYYY-MM-DDTHH:MM:SSZ format") end;
+            def positive_integer:
+              type == "number" and . >= 1 and floor == .;
+            def optional_name($max):
+              . == null or (type == "string" and length <= $max and
+                test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"));
+            if (.filter | type != "string") or
+              (.lookback_minutes | positive_integer | not) or
+              (.limit | (positive_integer and . <= 1000) | not) or
+              (.pod_name | optional_name(253) | not) or
+              (.deployment_name | optional_name(63) | not) or
+              (.namespace | optional_name(63) | not)
+            then error("invalid log query input") else . end
+            | (.end_time | timestamp // (now | floor)) as $end
+            | ((.start_time | timestamp) // ($end - .lookback_minutes * 60)) as $start
+            | if $start >= $end then error("start_time must be before end_time") else . end
+            | {
+                limit,
+                filter: ([
+                  "timestamp >= " + ($start | todateiso8601 | @json),
+                  "timestamp < " + ($end | todateiso8601 | @json),
+                  (if .pod_name or .deployment_name or .namespace then "resource.type = \"k8s_container\"" else empty end),
+                  (if .pod_name then "resource.labels.pod_name = " + (.pod_name | @json) else empty end),
+                  (if .deployment_name then "labels.\"k8s-pod/deployment\" = " + (.deployment_name | @json) else empty end),
+                  (if .namespace then "resource.labels.namespace_name = " + (.namespace | @json) else empty end),
+                  (if .filter != "" then "(" + .filter + ")" else empty end)
+                ] | join(" AND "))
+              }
+      - id: logs
+        kind: command
+        spec: &read_gcp_logs
+          mode: jsonrpc2
+          shell: bash
+          command: gcloud
+          args:
+            - logging
+            - read
+            - --project=YOUR_GCP_PROJECT
+            - '--limit={{.query.limit}}'
+            - --format=json
+            - --quiet
+            - --
+            - '{{.query.filter}}'
+          timeout: 60s
+          parse: json
+          output:
+            mode: file
+            workdir: /var/lib/mcpfather/artifacts
+            path: 'gcp-logs/{{.request_id}}.json'
+            max_bytes: 134217728
+      - &return_gcp_log_artifact
+        id: done
+        kind: return
+        spec:
+          from: $logs
+          expr: '{exit_code, artifact}'
+
+  - name: gcp_log_download
+    description: Download Cloud Logging entries through the command relay into the configured local directory.
+    input_schema: *gcp_log_input
+    pipeline:
+      - *build_gcp_log_query
+      - id: logs
+        kind: command
+        spec:
+          <<: *read_gcp_logs
+          output:
+            mode: file
+            workdir: /var/lib/mcpfather/downloads/gcp-logs
+            path: 'gcp-logs/{{.request_id}}.json'
+            filename: '{{.mcp_request_id}}_{{.timestamp}}.json'
+            max_bytes: 134217728
+      - *return_gcp_log_artifact

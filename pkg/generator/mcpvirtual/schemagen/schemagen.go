@@ -249,6 +249,9 @@ func buildStepSchema(defs Schema, renames map[string]string) Schema {
 }
 
 func buildKindSpec(specType reflect.Type, sk pipeline.StepKindDef, defs Schema, renames map[string]string) Schema {
+	if sk.Name == "command" {
+		specType = reflect.TypeOf(pipeline.CommandSpec{})
+	}
 	fieldSet := make(map[string]bool, len(sk.Fields))
 	for _, f := range sk.Fields {
 		fieldSet[f] = true
@@ -287,7 +290,30 @@ func buildKindSpec(specType reflect.Type, sk pipeline.StepKindDef, defs Schema, 
 	if len(sk.Required) > 0 {
 		schema["required"] = strSliceToIface(sk.Required)
 	}
+	if sk.Name == "command" {
+		addCommandConstraints(props, defs, renames)
+	}
 	return schema
+}
+
+func addCommandConstraints(props, defs Schema, renames map[string]string) {
+	props["shell"] = Schema{"type": "string", "enum": []string{"bash", "powershell", "cmd"}, "default": "bash"}
+	props["mode"] = Schema{"type": "string", "enum": []string{"direct", "jsonrpc2"}, "default": "direct"}
+	props["parse"] = Schema{"type": "string", "enum": []string{"json", "text"}, "default": "text"}
+	props["command"] = Schema{"type": "string", "pattern": `^[^$]+$`, "minLength": 1}
+	props["timeout"] = Schema{"type": "string", "default": "60s", "minLength": 1}
+	name := "CommandOutput"
+	if renamed, ok := renames[name]; ok {
+		name = renamed
+	}
+	output := defs[name].(Schema)
+	fields := output["properties"].(Schema)
+	fields["mode"] = Schema{"type": "string", "enum": []string{"inline", "file"}, "default": "inline"}
+	fields["path"] = Schema{"type": "string", "minLength": 1}
+	fields["workdir"] = Schema{"type": "string", "minLength": 1}
+	fields["max_bytes"] = Schema{"type": "integer", "minimum": 1, "default": pipeline.CommandFileMaxBytes}
+	output["if"] = Schema{"required": []string{"mode"}, "properties": Schema{"mode": Schema{"const": "file"}}}
+	output["then"] = Schema{"required": []string{"path", "workdir"}}
 }
 
 func buildKindConditionals(kinds []string, renames map[string]string) []Schema {

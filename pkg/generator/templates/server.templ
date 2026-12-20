@@ -5,8 +5,11 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	mcputils "{{.HelpersImportPath}}"
@@ -185,13 +188,31 @@ func resolveEnabledTools(cfg *mcputils.Config) (map[string]bool, error) {
 	return enabled, nil
 }
 
+const internalRequestIDHeader = "X-Mcpfather-Internal-Request-Id"
+
+func recordToolCallRequestID(_ context.Context, id any, request *mcp.CallToolRequest) {
+	// The SDK exposes the envelope ID in this hook. Request.Header is
+	// excluded from JSON and is cloned before storing server-side data.
+	request.Header = request.Header.Clone()
+	if request.Header == nil {
+		request.Header = make(http.Header)
+	}
+	if number, ok := id.(float64); ok {
+		id = strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	request.Header.Set(internalRequestIDHeader, fmt.Sprint(id))
+}
+
 // NewMCPServer creates and returns an MCP server with all tools registered.
 func NewMCPServer() (*server.MCPServer, error) {
+	hooks := &server.Hooks{}
+	hooks.AddBeforeCallTool(recordToolCallRequestID)
 	s := server.NewMCPServer(
 		"{{.ServiceName}} MCP Server",
 		"1.0.0",
 		server.WithToolCapabilities(true),
 		server.WithLogging(),
+		server.WithHooks(hooks),
 		server.WithToolHandlerMiddleware(requestLoggerMiddleware),
 	)
 
@@ -273,12 +294,21 @@ func buildToolAnnotation(ann map[string]interface{}) mcp.ToolAnnotation {
 
 func buildVirtualHandler(entry pipeline.VirtualToolEntry) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if id := request.Header.Get(internalRequestIDHeader); id != "" {
+			ctx = pipeline.WithMCPRequestID(ctx, id)
+		}
 		args := request.GetArguments()
 		if args == nil {
 			args = make(map[string]interface{})
 		}
 		result, err := entry.Handler(ctx, args)
 		if err != nil {
+			var commandErr *pipeline.CommandError
+			if errors.As(err, &commandErr) {
+				result := mcp.NewToolResultStructured(map[string]any{"error": commandErr}, err.Error())
+				result.IsError = true
+				return result, nil
+			}
 			return nil, err
 		}
 		return convertAggResult(result), nil

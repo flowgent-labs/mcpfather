@@ -1,0 +1,49 @@
+# MCPFather PR #37 会话交接
+
+## 从这里接手
+
+- 仓库为 `flowgent-labs/mcpfather`。在主仓库的 `.agents/worktree/feat-virtual-tools-command/` 下继续工作。实际分支名是 `feat-virtual-tools-command`，跟踪同名远程分支。主目录另有用户自己的工作分支。
+- [PR #37](https://github.com/flowgent-labs/mcpfather/pull/37) 的 base 是 `main`。本次改动集中在这个 PR。用户明确要求当前工作只在 MCPFather 的 worktree 和分支完成。
+- 新会话先运行 `git status --short --branch`、`git log -8 --oneline` 和 `gh pr checks 37 --repo flowgent-labs/mcpfather`，以当前磁盘和 PR 的状态为准。
+- 保留用户已调整的诊断 YAML 文件名、工具前缀、namespace、凭据路径和禁用开关。涉及 Kubernetes 的额外部署验证使用现有 Colima default VM 的独立 namespace。
+
+## 已完成的工作
+
+| 提交 | 内容 |
+| --- | --- |
+| `b5af46c2` | 在目标 worktree 恢复 command 节点、测试和诊断示例。原提交误暂存的嵌套 worktree 引用已排除。 |
+| `f348c93c` | 在生成的 native tool 和 pipeline HTTP 路径中合并出站 JSON-RPC `tools/call` 的 `params._meta.upstream`，保留已有 metadata 和其余请求字段。 |
+| `565e18ad` | 同步用户重命名的 Kubernetes 示例并规范工具前缀。 |
+| `36aa060c` | 给 GCP 和 Kubernetes 日志工具增加 workload 及时间参数，保留有用的默认值。 |
+| `a10bc60c` | 隔离 Kubernetes CLI 测试替身。CI 的子进程曾重新进入 `TestMain`，把 k3s 探测输出写进 ConfigMap 工具的 `stderr`。现在只有测试替身子进程显式启用本地模式，外层 CI 仍执行完整初始化。 |
+| `a3ff86a2` | 增加 `gcp_log_download`、可选 HTTP relay transport、使用 MCP 请求 ID 和环境时区的本地文件命名，以及生成服务 E2E。 |
+
+## 配置和行为
+
+- [GCP 示例](../../../pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) 提供 `gcp_log_query` 和 `gcp_log_download`。两者共享 Pod、Deployment、namespace、UTC 起止时间、回溯分钟数和结果条数设置。默认查询过去 60 分钟、ERROR 及以上、最多 1,000 条。按 Deployment 筛选依赖 Pod 模板的 `deployment` 标签。
+- [基础诊断示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml) 使用 `k8s_basic_`。Pod 和 Flink Operator 日志默认取过去 30 分钟、200 行。Pod 日志要求实际的 Pod 或 Deployment。DNS exec 使用固定白名单 Pod、容器和探测命令。
+- [Flink 生命周期示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml) 使用 `k8s_flink_`。apply/delete 默认禁用，并使用固定 manifest、namespace 和独立写凭据。
+- 出站原生工具使用 upstream 键 `default`，命名 HTTP 节点使用 `spec.upstream`。现有 REST 请求和 MCP 客户端响应沿用原格式。
+
+下载工具通过 `middleware.command_relay_endpoint` 连接 `mcp-relay-proxy`，仍可通过 `engine.RegisterCommandTransport` 提供其他 transport。示例默认 relay 地址是 `http://127.0.0.1:8080/`。部署时替换 `YOUR_GCP_PROJECT` 并配置可写的 `output.workdir`。
+
+`output.path` 是 relay 的相对产物路径，使用独立的 command 请求 ID。proxy 响应中的 `artifact.vm_path` 是迁移源。启用 `output.filename` 后，在 MCPFather 本地 `output.workdir` 下用该模板生成文件名。示例为 `{{.mcp_request_id}}_{{.timestamp}}.json`，如 `download-42_20261220T131415123+05:30.json`。偏移取自 MCPFather 进程当前时区，Windows 使用无冒号偏移。CLI 调用使用生成的 command 请求 ID。可能越过目录的 ID 字符串会编码成安全的文件名片段。目标文件已存在时迁移报错并保留原文件。
+
+当前检阅的 `mcp-relay` 实现会拒绝 `gcloud logging read`。实际 GCP 下载需要允许该只读子命令的 Relay 版本，以及从 MCPFather 可读的共享产物路径。本次验证使用本地 JSON-RPC Relay 替身，用户明确要求本次工作范围为 MCPFather PR #37。
+
+## 验证和继续检查
+
+- 下载实现提交前已通过 `make test-ut`、三份示例 YAML 的 schema 校验、定向下载 E2E 和 109 项虚拟工具集成回归。下载 E2E 启动生成后的 HTTP MCP 服务，核对实际入站 ID、`TZ=Asia/Kolkata` 对应的 `+05:30`、独立 relay 路径、数字型 `next_cursor`、本地文件内容和源文件删除。
+- CI 修复提交 `a10bc60c` 的[全量 GitHub Actions](https://github.com/flowgent-labs/mcpfather/actions/runs/50586823338) 已通过，包括 Integration tests 和 dirty artifact 构建及部署验证。
+- 新提交以 PR 最新 head 的实际 checks 为准。失败时可用 `gh run view <run-id> --repo flowgent-labs/mcpfather --log-failed` 读取对应版本的日志。
+
+在 feature worktree 运行本地回归。
+
+```sh
+make test-ut
+make gen-config-dsl-schema
+MCPFATHER_IT_LOCAL_ONLY=1 GOMAXPROCS=2 GOFLAGS=-p=1 go test -v -count=1 -timeout 600s -parallel 1 ./it/ \
+  -run '^Test(Scenario_|DSLSchema_|E2E_SonarQube_|E2E_VirtualTool_|E2E_MCP_|E2E_SonatypeIQ_|E2E_NexusFirewall_|E2E_HTTPStep_)'
+```
+
+重点代码入口在 [command 节点](../../../pkg/generator/mcpvirtual/node/command.go)、[HTTP command transport](../../../pkg/generator/mcpvirtual/engine/command_http.go)、[本地文件命名](../../../pkg/generator/mcpvirtual/pipeline/command_filename.go)、[生成服务的工具调用 hook](../../../pkg/generator/templates/server.templ) 和 [GCP 集成测试](../../../it/02_virtual_gcp_log_integration_test.go)。

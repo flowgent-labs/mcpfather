@@ -586,6 +586,8 @@ func GetHTTPRequest(ctx context.Context) *http.Request {
 // ForwardRequest sends an HTTP request to the upstream endpoint and returns the response.
 // All HTTP headers stored in ctx are forwarded to the upstream service.
 func ForwardRequest(ctx context.Context, upstreamBase string, method string, path string, args map[string]interface{}, pathKeys []string, contentType string) (*http.Response, error) {
+	const upstream = "default"
+
 	// Build URL
 	upstreamURL := strings.TrimSuffix(upstreamBase, "/") + path
 
@@ -622,7 +624,7 @@ func ForwardRequest(ctx context.Context, upstreamBase string, method string, pat
 		} else {
 			bodyData = buildJSONBody(args, pathKeys)
 		}
-		bodyBytes, err = marshalJSONNoSci(bodyData)
+		bodyBytes, err = marshalUpstreamJSON(bodyData, upstream)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
@@ -658,7 +660,7 @@ func ForwardRequest(ctx context.Context, upstreamBase string, method string, pat
 	// server layer, see resource_server.go) MUST NOT be forwarded as-is to
 	// upstream APIs it was never issued for. The server always uses its own
 	// backend credential instead.
-	if err := authorizeUpstreamRequest(req, "default"); err != nil {
+	if err := authorizeUpstreamRequest(req, upstream); err != nil {
 		return nil, err
 	}
 
@@ -668,7 +670,7 @@ func ForwardRequest(ctx context.Context, upstreamBase string, method string, pat
 	}
 
 	// Forward MCP session ID when enable_mcp_session_forward is configured.
-	if cfg := GetConfig(); cfg != nil && cfg.Upstream["default"].EnableMCPSessionForward {
+	if cfg := GetConfig(); cfg != nil && cfg.Upstream[upstream].EnableMCPSessionForward {
 		if sid := GetSessionID(ctx); sid != "" {
 			req.Header.Set("X-MCP-Session-ID", sid)
 		}
@@ -771,7 +773,7 @@ func (c *NamedUpstreamHTTPClient) Call(ctx context.Context, upstream, pool, retr
 	var bodyBytes []byte
 	if body != nil && method != "GET" && method != "HEAD" {
 		var err error
-		bodyBytes, err = marshalJSONNoSci(body)
+		bodyBytes, err = marshalUpstreamJSON(body, upstream)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
@@ -915,6 +917,75 @@ func HeaderizeClaim(claim string) string {
 // unmarshalling as float64). It recursively sanitises maps and slices.
 func marshalJSONNoSci(v interface{}) ([]byte, error) {
 	return json.Marshal(sanitizeForJSON(v))
+}
+
+// marshalUpstreamJSON adds the selected backend only to outbound JSON-RPC
+// tools/call envelopes. Raw fields preserve numbers and other caller data.
+func marshalUpstreamJSON(body any, upstream string) ([]byte, error) {
+	data, err := marshalJSONNoSci(body)
+	if err != nil {
+		return nil, err
+	}
+	name, _ := json.Marshal(upstream)
+	if data[0] != '[' {
+		return setToolCallUpstream(data, name)
+	}
+
+	var batch []json.RawMessage
+	if err := json.Unmarshal(data, &batch); err != nil {
+		return nil, err
+	}
+	changed := false
+	for i, request := range batch {
+		batch[i], err = setToolCallUpstream(request, name)
+		if err != nil {
+			return nil, fmt.Errorf("JSON-RPC batch item %d: %w", i, err)
+		}
+		changed = changed || !bytes.Equal(request, batch[i])
+	}
+	if !changed {
+		return data, nil
+	}
+	return json.Marshal(batch)
+}
+
+func setToolCallUpstream(data, upstream json.RawMessage) (json.RawMessage, error) {
+	if data[0] != '{' {
+		return data, nil
+	}
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(data, &request); err != nil {
+		return nil, err
+	}
+	var version, method string
+	if json.Unmarshal(request["jsonrpc"], &version) != nil || version != "2.0" ||
+		json.Unmarshal(request["method"], &method) != nil || method != string(mcp.MethodToolsCall) {
+		return data, nil
+	}
+
+	params := make(map[string]json.RawMessage)
+	if raw := request["params"]; len(raw) != 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, fmt.Errorf("tools/call params must be an object: %w", err)
+		}
+	}
+	meta := make(map[string]json.RawMessage)
+	if raw := params["_meta"]; len(raw) != 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return nil, fmt.Errorf("tools/call params._meta must be an object: %w", err)
+		}
+	}
+	meta["upstream"] = upstream
+	mergedMeta, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+	params["_meta"] = mergedMeta
+	request["params"], err = json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(request)
 }
 
 // sanitizeForJSON recursively replaces float64/float32 values with

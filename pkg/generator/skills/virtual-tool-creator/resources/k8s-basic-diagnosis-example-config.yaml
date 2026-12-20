@@ -1,0 +1,361 @@
+# Configure the dedicated kubeconfig files and fixed targets for your cluster.
+virtual_tools:
+  - name: k8s_basic_workloads
+    description: List Deployments, StatefulSets and Pods in an approved namespace.
+    annotations: &read_only {readOnlyHint: true}
+    input_schema: &namespace_input
+      type: object
+      properties:
+        namespace: &namespace {type: string, enum: [workloads, flink], default: workloads}
+      additionalProperties: false
+    pipeline:
+      - &validate_namespace
+        id: namespace
+        kind: jq
+        spec:
+          from: $input
+          expr: 'if .namespace == "workloads" or .namespace == "flink" then .namespace else error("namespace must be workloads or flink") end'
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: &read_credentials {KUBECONFIG: /etc/mcpfather/kube-diagnostics.conf}
+          timeout: &timeout 20s
+          args: [&namespace_arg '--namespace={{.namespace}}', &request_timeout '--request-timeout=15s', get, 'deployments.apps,statefulsets.apps,pods', -o, wide]
+      - &return_result
+        id: done
+        kind: return
+        spec: {from: $result}
+
+  - name: k8s_basic_pod_logs
+    description: Read container logs from a named Pod or a Pod selected by Deployment.
+    annotations: *read_only
+    input_schema:
+      type: object
+      oneOf:
+        - required: [pod]
+        - required: [deployment]
+      properties:
+        namespace: *namespace
+        pod: &resource_name {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'}
+        deployment: *resource_name
+        container: {type: string, default: '', maxLength: 63, pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$'}
+        previous: {type: boolean, default: false}
+        lookback_minutes: &log_lookback {type: integer, minimum: 1, default: 30}
+        start_time: &log_start {type: string, description: UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) that overrides lookback_minutes.}
+        tail_lines: &log_tail {type: integer, minimum: 1, default: 200}
+      additionalProperties: false
+    pipeline:
+      - *validate_namespace
+      - id: log_target
+        kind: jq
+        spec:
+          from: $input
+          expr: |
+            if (.pod == null) == (.deployment == null) then error("provide exactly one of pod or deployment") else . end
+            | (.pod // .deployment) as $name
+            | if ($name | type == "string" and length <= 253 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))
+                and (.container | type == "string" and length <= 63 and test("^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$"))
+                and (.previous | type == "boolean")
+              then {target: ((if .pod then "pod/" else "deployment/" end) + $name), container, previous}
+              else error("invalid log target, container, or previous flag")
+              end
+      - &log_window
+        id: log_window
+        kind: jq
+        spec:
+          from: $input
+          expr: |
+            def positive_integer: type == "number" and . >= 1 and floor == .;
+            if (.lookback_minutes | positive_integer) and (.tail_lines | positive_integer)
+            then {
+              tail_lines,
+              since_arg: (
+                if .start_time == null then "--since=\(.lookback_minutes)m"
+                elif (.start_time | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+                then "--since-time=" + (.start_time | fromdateiso8601 | todateiso8601)
+                else error("start_time must be a UTC timestamp in YYYY-MM-DDTHH:MM:SSZ format") end
+              )
+            }
+            else error("lookback_minutes and tail_lines must be positive integers") end
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args:
+            - *namespace_arg
+            - *request_timeout
+            - logs
+            - '{{.log_target.target}}'
+            - '--container={{.log_target.container}}'
+            - '--previous={{.log_target.previous}}'
+            - &log_since_arg '{{.log_window.since_arg}}'
+            - &log_tail_arg '--tail={{.log_window.tail_lines}}'
+            - --limit-bytes=1048576
+            - --timestamps=true
+      - *return_result
+
+  - name: k8s_basic_recent_events
+    description: List events in an approved namespace in creation order.
+    annotations: *read_only
+    input_schema: *namespace_input
+    pipeline:
+      - *validate_namespace
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args: [*namespace_arg, *request_timeout, get, events, --sort-by=.metadata.creationTimestamp]
+      - *return_result
+
+  - name: k8s_basic_ingresses
+    description: List Ingress rules and assigned addresses in an approved namespace.
+    annotations: *read_only
+    input_schema: *namespace_input
+    pipeline:
+      - *validate_namespace
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args: [*namespace_arg, *request_timeout, get, ingresses.networking.k8s.io, -o, wide]
+      - *return_result
+
+  - name: k8s_basic_describe_ingress
+    description: Describe a specific Ingress, including backends and events.
+    annotations: *read_only
+    input_schema: &named_namespace_input
+      type: object
+      required: [name]
+      properties:
+        name: *resource_name
+        namespace: *namespace
+      additionalProperties: false
+    pipeline:
+      - *validate_namespace
+      - &validate_name
+        id: name
+        kind: jq
+        spec:
+          from: $input
+          expr: |
+            .name
+            | if type == "string" and length <= 253 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+              then . else error("invalid Kubernetes resource name") end
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args: [*namespace_arg, *request_timeout, describe, 'ingresses.networking.k8s.io/{{.name}}']
+      - *return_result
+
+  - name: k8s_basic_service_endpoints
+    description: Read a Service and its EndpointSlices, including addresses, ports and readiness.
+    annotations: *read_only
+    input_schema: &service_input
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 63, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'}
+        namespace: *namespace
+      additionalProperties: false
+    pipeline:
+      - *validate_namespace
+      - &validate_service_name
+        id: name
+        kind: jq
+        spec:
+          from: $input
+          expr: |
+            .name
+            | if type == "string" and length <= 63 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+              then . else error("invalid Service name") end
+      - id: service
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          parse: json
+          args: [*namespace_arg, *request_timeout, get, 'service/{{.name}}', -o, json]
+      - id: slices
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          parse: json
+          args: [*namespace_arg, *request_timeout, get, endpointslices.discovery.k8s.io, '--selector=kubernetes.io/service-name={{.name}}', -o, json]
+      - id: done
+        kind: return
+        spec:
+          vars: {service: $service, slices: $slices}
+          expr: '{service: $service, endpoint_slices: $slices}'
+
+  - name: k8s_basic_configmap_keys
+    description: List the keys and resource version of a ConfigMap in an approved namespace.
+    annotations: *read_only
+    input_schema: *named_namespace_input
+    pipeline:
+      - *validate_namespace
+      - *validate_name
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          parse: json
+          args: [*namespace_arg, *request_timeout, get, 'configmap/{{.name}}', -o, json]
+      - id: done
+        kind: return
+        spec:
+          from: $result
+          expr: |
+            {exit_code, stderr, truncated: (.truncated // false)} +
+            (if .exit_code == 0 and (.stdout | type) == "object" then
+              .stdout | {
+                name: .metadata.name, resource_version: .metadata.resourceVersion,
+                data_keys: (.data // {} | keys), binary_data_keys: (.binaryData // {} | keys)
+              }
+            else {} end)
+
+  - name: k8s_basic_dns_lookup
+    description: Resolve a Service DNS name from the fixed diagnostics Pod.
+    annotations: *read_only
+    input_schema: *service_input
+    pipeline:
+      - *validate_namespace
+      - *validate_service_name
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: &probe_credentials {KUBECONFIG: /etc/mcpfather/kube-dns-probe.conf}
+          timeout: *timeout
+          args:
+            - &probe_namespace --namespace=workloads
+            - *request_timeout
+            - exec
+            - &probe_pod pod/mcp-diagnostics-0
+            - &probe_container --container=diagnostics
+            - --pod-running-timeout=5s
+            - --
+            - nslookup
+            - '{{.name}}.{{.namespace}}.svc.cluster.local.'
+      - *return_result
+
+  - name: k8s_basic_dns_resolver_config
+    description: Read the resolver settings of the fixed diagnostics Pod.
+    annotations: *read_only
+    input_schema: &empty_input {type: object, additionalProperties: false}
+    pipeline:
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *probe_credentials
+          timeout: *timeout
+          args: [*probe_namespace, *request_timeout, exec, *probe_pod, *probe_container, --pod-running-timeout=5s, --, cat, /etc/resolv.conf]
+      - *return_result
+
+  - name: k8s_basic_gateway_routes
+    description: List Gateway API Gateways and HTTPRoutes in an approved namespace.
+    annotations: *read_only
+    input_schema: *namespace_input
+    pipeline:
+      - *validate_namespace
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args: [*namespace_arg, *request_timeout, get, 'gateways.gateway.networking.k8s.io,httproutes.gateway.networking.k8s.io', -o, wide]
+      - *return_result
+
+  - name: k8s_basic_envoy_proxy_routes
+    description: Read the active Envoy xDS routes from the configured Envoy Gateway Proxy Pod.
+    annotations: *read_only
+    input_schema: *empty_input
+    pipeline:
+      - id: result
+        kind: command
+        spec:
+          command: egctl
+          env: {KUBECONFIG: /etc/mcpfather/kube-envoy-diagnostics.conf}
+          timeout: *timeout
+          parse: json
+          args: [config, envoy-proxy, route, --namespace=envoy-gateway-system, envoy-proxy-example-0]
+      - *return_result
+
+  - name: k8s_basic_flink_deployments
+    description: List FlinkDeployment and FlinkSessionJob resources in the flink namespace.
+    annotations: *read_only
+    input_schema: *empty_input
+    pipeline:
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args: [&flink '--namespace=flink', *request_timeout, get, 'flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org', -o, wide]
+      - *return_result
+
+  - name: k8s_basic_flink_describe_deployment
+    description: Describe a FlinkDeployment, including reconciliation and job status.
+    annotations: *read_only
+    input_schema:
+      type: object
+      required: [name]
+      properties:
+        name: *resource_name
+      additionalProperties: false
+    pipeline:
+      - *validate_name
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args: [*flink, *request_timeout, describe, 'flinkdeployments.flink.apache.org/{{.name}}']
+      - *return_result
+
+  - name: k8s_basic_flink_operator_logs
+    description: Read recent logs from the configured Flink Kubernetes Operator Deployment.
+    annotations: *read_only
+    input_schema:
+      type: object
+      properties:
+        lookback_minutes: *log_lookback
+        start_time: *log_start
+        tail_lines: *log_tail
+      additionalProperties: false
+    pipeline:
+      - *log_window
+      - id: result
+        kind: command
+        spec:
+          command: kubectl
+          env: *read_credentials
+          timeout: *timeout
+          args:
+            - --namespace=flink-operator
+            - *request_timeout
+            - logs
+            - deployment/flink-kubernetes-operator
+            - *log_since_arg
+            - *log_tail_arg
+            - --limit-bytes=1048576
+            - --timestamps=true
+      - *return_result

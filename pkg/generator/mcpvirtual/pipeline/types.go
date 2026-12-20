@@ -5,7 +5,7 @@ import "context"
 // StepConfig defines a single step in an virtual tool pipeline.
 type StepConfig struct {
 	ID      string         `yaml:"id"`
-	Kind    string         `yaml:"kind"` // call, jq, foreach, return, emit
+	Kind    string         `yaml:"kind"`
 	Spec    StepSpec       `yaml:"spec"`
 	Require *RequireConfig `yaml:"require,omitempty"`
 }
@@ -13,6 +13,8 @@ type StepConfig struct {
 // StepSpec holds the type-specific configuration for a step.
 // Fields are disjoint across kinds — YAML only populates what's present.
 type StepSpec struct {
+	Command *CommandSpec `yaml:"-"`
+
 	// call
 	Tool  string                 `yaml:"tool,omitempty"`
 	Parse string                 `yaml:"parse,omitempty"` // "json" to parse response, empty for raw
