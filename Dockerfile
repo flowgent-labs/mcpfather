@@ -1,5 +1,6 @@
 # ---- Build Stage ----
-FROM registry.cn-shenzhen.aliyuncs.com/wl4g/golang:1.26-alpine AS builder
+ARG GO_BUILDER_IMAGE=registry.cn-shenzhen.aliyuncs.com/wl4g/golang:1.26-alpine
+FROM --platform=$BUILDPLATFORM ${GO_BUILDER_IMAGE} AS builder
 
 WORKDIR /build
 
@@ -8,8 +9,12 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -ldflags="-s -w" -o /build/mcpfather ./cmd/mcpfather
+ARG TARGETARCH
+ARG VERSION=dev
+ARG GIT_COMMIT=unknown
+ARG BUILD_DATE=unknown
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
+    go build -trimpath -ldflags="-s -w -X main.versionStr=${VERSION} -X main.gitCommit=${GIT_COMMIT} -X main.buildDate=${BUILD_DATE}" -o /build/mcpfather ./cmd/mcpfather
 
 # ---- Runtime Stage ----
 FROM gcr.io/distroless/static-debian12:nonroot

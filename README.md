@@ -610,7 +610,7 @@ docker run -d --name my-mcp-server \
 ## Helm Deployment
 
 Generated MCP servers ship with an embedded Helm chart under `deploy/helm/`.
-The official Docker image is published to GitHub Container Registry on every release.
+Repository releases include the MCPFather generator image and a runnable `mcpfather-example` server image with its matching Helm chart. [CI and release workflow](.github/workflows/README.md)
 
 ```sh
 # Fill the needed entries from deploy/helm/bootstrap/my-mcp-server.env.example.
@@ -636,8 +636,7 @@ Configure Helm OIDC under `mcp_config.upstream.<name>.auth.oidc` using the same 
 
 For Azure, set `secret.azure.clientId` or the service account's `azure.workload.identity/client-id` annotation. For Alibaba Cloud, configure cross-region synchronization on the KMS instances first. When replica options are supplied, the script verifies that the newly published version reached those replicas.
 
-Images are automatically built and pushed to e.g: `ghcr.io/<YOUR_ORG>/my-mcp-server`
-on every tagged release (`feat:`, `fix:`, `refactor:` commits to `main`).
+The example chart serves the integration OpenAPI fixture. Build and publish the generated server image for your own OpenAPI spec to the registry selected in your Helm values.
 
 ## References swaggers
 
