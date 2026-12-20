@@ -4054,8 +4054,7 @@ server:
   auth:
     oidc:
       enabled: false
-      issuer: ""
-      jwks_uri: ""
+      discovery_url: ""
       audience: ""
 upstream:
   default:
@@ -4219,8 +4218,7 @@ server:
   auth:
     oidc:
       enabled: true
-      issuer: https://idp.example.com
-      jwks_uri: https://idp.example.com/keys
+      discovery_url: https://idp.example.com/.well-known/openid-configuration
       audience: mcp-server
 upstream:
   default:
@@ -4228,16 +4226,26 @@ upstream:
     auth:
       oidc:
         enabled: true
-        issuer: https://idp.example.com
+        discovery_url: https://idp.example.com/.well-known/openid-configuration
         client_id: my-client
         client_secret: my-secret
         scopes: openid profile
-        grant_type: client_credentials
+        auth_method: client_secret_basic
       static:
         web_token: my-token
         web_token_file: /path/to/token
         cookie_token: JSESSIONID=abc
         cookie_token_file: /path/to/cookie
+  reports:
+    endpoint: https://reports.example.com
+    auth:
+      oidc:
+        enabled: true
+        discovery_url: https://idp.example.com/.well-known/openid-configuration
+        client_id: reports-client
+        auth_method: private_key_jwt
+        client_private_key: ${MCP__UPSTREAM__REPORTS__AUTH__OIDC__CLIENT_PRIVATE_KEY}
+        client_private_key_file: /path/key.pem
 virtual_tools:
   - name: t1
     input_schema: {type: object}
@@ -4250,6 +4258,7 @@ virtual_tools:
         spec: {from: $s1}
 `
 	validateDSLConfig(t, configYAML, true)
+	validateDSLConfig(t, "upstream:\n  oidc:\n    client_id: unscoped-client\n", false)
 }
 
 // TestDSLSchema_ToolsConfig validates the tools.expose section.

@@ -64,52 +64,60 @@ autoscaling:
   maxReplicas: 10
   targetCPUUtilizationPercentage: 80
 
-# -- Secret injection mechanism for auth credentials.
-#   provider: "static" = native k8s Secret (secret.static.create controls creation).
-#   provider: "gcp"    = GCP Secret Manager via CSI driver. Secrets are mounted as
-#                        files under /mnt/secrets; the chart does not depend on
-#                        SecretProviderClass syncing to Kubernetes Secret objects.
+# -- Persistence (PVC) for download files / cache.
+# Set storageClassName for cloud CSI drivers:
+#   GCP: standard-rwo
+#   AWS: gp3
+persistence:
+  enabled: false
+  storageClassName: ""
+  size: 1Gi
+  accessMode: ReadWriteOnce
+  annotations: {}
+
+# -- Node selector for pod assignment
+nodeSelector: {}
+
+# -- Tolerations for pod assignment
+tolerations: []
+
+# -- Affinity for pod assignment
+affinity: {}
+
+# One KEY=VALUE payload per service, mounted at /var/secret/__MCP_SERVER_NAME__.secret.env.
 secret:
-  provider: "static"
-  static:
-    # -- Create the k8s Secret from the values below.
-    create: false
-    # -- Name of an externally-managed k8s Secret (only used when create is false).
-    externalName: ""
-    annotations: {}
-    # -- Static bearer token for upstream API auth.
-    webToken: ""
-    # -- Static cookie for upstream API auth.
-    cookieToken: ""
-    # -- OIDC client secret (used with config.upstream.default.auth.oidc).
-    oidcClientSecret: ""
-    # -- OIDC password grant password (only used when grant_type=password).
-    oidcPassword: ""
+  provider: kubernetes  # kubernetes | gcp | aws | azure | alicloud | vault
+  kubernetes:
+    secretName: "__MCP_SERVER_NAME__-mcp-secret"
   gcp:
-    # -- SecretProviderClass provider name. Use "gke" for the managed GKE Secret
-    # Manager add-on, or "gcp" for the open-source Google provider.
-    providerName: "gke"
-    # -- CSI driver name. The managed GKE add-on uses secrets-store-gke.csi.k8s.io;
-    # the open-source driver uses secrets-store.csi.k8s.io.
-    csiDriver: "secrets-store-gke.csi.k8s.io"
-    # -- GCP project ID where the Secret Manager secret lives.
-    projectId: ""
-    # -- Secret Manager secret IDs for each credential. When a specific ID is
-    # empty, secretId is used as a fallback for backward compatibility.
-    secretId: ""
-    oidcClientSecretId: ""
-    webTokenSecretId: ""
-    cookieTokenSecretId: ""
+    # Full Secret Manager resource name, including the version.
+    secretManagerName: ""
+    providerName: gke  # gke (managed add-on) | gcp (open-source CSI provider)
+  aws:
+    region: ""
+    secretManagerName: "__MCP_SERVER_NAME__-mcp-secret"
+  azure:
+    vaultName: ""
+    tenantId: ""
+    clientId: ""  # Workload identity client ID (or use the serviceAccount annotation).
+    secretName: "__MCP_SERVER_NAME__-mcp-secret"
+  alicloud:
+    kmsInstanceId: ""
+    secretName: "__MCP_SERVER_NAME__-mcp-secret"
+  vault:
+    # KV API path; the env field contains the payload.
+    secretName: "secret/data/__MCP_SERVER_NAME__-mcp-secret"
+    role: ""
+    kvVersion: 2
 
 # -- MCP server configuration (mounted as ConfigMap)
-config:
+mcp_config:
   # ---- Server (inbound) ----
   server:
     auth:
       oidc:
         enabled: false
-        issuer: ""
-        jwksUri: ""
+        discovery_url: ""
         # -- Expected JWT "aud" claim; also published as the RFC 9728
         # protected-resource identifier at /.well-known/oauth-protected-resource.
         audience: ""
@@ -148,7 +156,7 @@ config:
       server_bind: "0.0.0.0:6669"
     otel:
       enabled: false
-      endpoint: ""
+      endpoint: "localhost:4317"
       protocol: "grpc"
       timeout: 10000
       sample_rate: 1.0
@@ -166,25 +174,31 @@ config:
       endpoint: ""
       enable_mcp_session_forward: true
       auth:
-        # -- OIDC client credentials flow (machine-to-machine).
+        # -- OIDC client credentials for this backend. Supply credentials via the Secret.
         oidc:
           enabled: false
-          issuer: ""
+          discovery_url: ""
           client_id: ""
-          client_secret: ""
-          client_secret_file: ""
+          auth_method: client_secret_basic  # client_secret_basic | private_key_jwt
           scopes: "openid"
-          grant_type: ""
-          token_url: ""
-          username: ""
-          # -- Do not store production passwords in ConfigMap values; use
-          # secret.static.oidcPassword with provider=static instead.
-          password: ""
+          client_secret: ""
+          client_private_key: ""  # Optional ${MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY}
+          client_private_key_file: ""
         static:
           web_token: ""
           web_token_file: ""
           cookie_token: ""
           cookie_token_file: ""
+
+  middleware:
+    http_client_pool:
+      large: {max_idle_conns: 128, max_idle_conns_per_host: 32, max_conns_per_host: 64, dial_timeout: 10s, request_timeout: 60s}
+      medium: {max_idle_conns: 64, max_idle_conns_per_host: 16, max_conns_per_host: 32, dial_timeout: 5s, request_timeout: 30s}
+      small: {max_idle_conns: 16, max_idle_conns_per_host: 4, max_conns_per_host: 8, dial_timeout: 3s, request_timeout: 15s}
+    retry:
+      reliable: {max_retries: 4, max_elapsed_time: 30s}
+      standard: {max_retries: 2, max_elapsed_time: 15s}
+      besteffort: {max_retries: 0}
 
   # ---- Native MCP Tools ----
   native_tools:
@@ -219,23 +233,3 @@ config:
   #         kind: return
   #         spec:
   #           from: $step1
-
-# -- Persistence (PVC) for download files / cache.
-# Set storageClassName for cloud CSI drivers:
-#   GCP: standard-rwo
-#   AWS: gp3
-persistence:
-  enabled: false
-  storageClassName: ""
-  size: 1Gi
-  accessMode: ReadWriteOnce
-  annotations: {}
-
-# -- Node selector for pod assignment
-nodeSelector: {}
-
-# -- Tolerations for pod assignment
-tolerations: []
-
-# -- Affinity for pod assignment
-affinity: {}

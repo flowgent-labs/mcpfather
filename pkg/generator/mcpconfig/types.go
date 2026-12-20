@@ -101,7 +101,7 @@ type TFSConfig struct {
 	// CleanJobTTLSeconds controls how long completed TFS temporary files remain
 	// on disk before the background clean job removes them. It accepts Go
 	// duration strings such as "5m" or an integer number of seconds.
-	CleanJobTTLSeconds string `yaml:"clean-job-ttl-seconds"`
+	CleanJobTTLSeconds string `yaml:"clean_job_ttl_seconds"`
 }
 
 // UpstreamEntryConfig configures a named upstream backend for http pipeline nodes
@@ -126,8 +126,7 @@ type ServerAuthConfig struct {
 // ServerOIDCConfig configures JWT bearer token validation against an OIDC issuer.
 type ServerOIDCConfig struct {
 	Enabled                           bool     `yaml:"enabled"`
-	Issuer                            string   `yaml:"issuer"`
-	JWKSURI                           string   `yaml:"jwks_uri"`
+	DiscoveryURL                      string   `yaml:"discovery_url"`
 	Audience                          string   `yaml:"audience"`
 	EnableClientTokenClaimForward     bool     `yaml:"enable_client_token_claim_forward"`
 	AdditionalClientTokenClaimForward []string `yaml:"additional_client_token_claim_forward,omitempty"`
@@ -142,17 +141,17 @@ type UpstreamAuthConfig struct {
 // UpstreamOIDCConfig configures machine-to-machine OIDC token exchange.
 type UpstreamOIDCConfig struct {
 	Enabled      bool   `yaml:"enabled"`
-	Issuer       string `yaml:"issuer"`
+	DiscoveryURL string `yaml:"discovery_url"`
 	ClientID     string `yaml:"client_id"`
+	AuthMethod   string `yaml:"auth_method"`
 	ClientSecret string `yaml:"client_secret"`
 	// ClientSecretFile points to a file containing the OIDC client secret.
 	// It is primarily used by Kubernetes CSI secret mounts.
-	ClientSecretFile string `yaml:"client_secret_file"`
-	Scopes           string `yaml:"scopes"`
-	GrantType        string `yaml:"grant_type"`
-	TokenURL         string `yaml:"token_url"`
-	Username         string `yaml:"username"`
-	Password         string `yaml:"password"`
+	ClientSecretFile     string `yaml:"client_secret_file"`
+	Scopes               string `yaml:"scopes"`
+	PrivateKeyID         string `yaml:"private_key_id"`
+	ClientPrivateKey     string `yaml:"client_private_key"`
+	ClientPrivateKeyFile string `yaml:"client_private_key_file"`
 }
 
 // StaticAuthConfig holds static credentials for legacy / simple upstream APIs.
@@ -251,6 +250,7 @@ type LoggingConfig struct {
 type VirtualToolPipelineConfig struct {
 	Name        string                   `yaml:"name"`
 	Description string                   `yaml:"description"`
+	Enabled     *bool                    `yaml:"enabled,omitempty"`
 	InputSchema map[string]interface{}   `yaml:"input_schema"`
 	Pipeline    []map[string]interface{} `yaml:"pipeline"`
 	Annotations map[string]interface{}   `yaml:"annotations,omitempty"`
@@ -281,6 +281,10 @@ func DefaultConfig() *Config {
 			"default": {
 				Endpoint:                "https://httpbin.org/anything",
 				EnableMCPSessionForward: true,
+				Auth: UpstreamAuthConfig{OIDC: UpstreamOIDCConfig{
+					AuthMethod: "client_secret_basic",
+					Scopes:     "openid",
+				}},
 			},
 		},
 		Mgmt: MgmtConfig{

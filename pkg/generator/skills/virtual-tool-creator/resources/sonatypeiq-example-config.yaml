@@ -22,8 +22,7 @@ server:
     # Only enforced on the http transport; stdio has no network boundary.
     oidc:
       enabled: false
-      issuer: ""            # e.g. https://idp.example.com/realms/myrealm
-      jwks_uri: ""          # optional override (auto-discovered from issuer if empty)
+      discovery_url: ""     # full OIDC discovery URL
       audience: ""          # expected JWT "aud" claim; also published as the RFC 9728 protected-resource identifier
       # When true, validated frontend JWT claims (sub, email) are forwarded upstream
       # as X-MCP-Client-Token-Sub and X-MCP-Client-Token-Email headers.
@@ -44,7 +43,7 @@ server:
     # Empty means auto-detect from the inbound /mcp request Host/X-Forwarded-* headers.
     base_uri: ""
     # Completed temporary files older than this are removed by the background clean job.
-    clean-job-ttl-seconds: "5m"
+    clean_job_ttl_seconds: "5m"
 
 # ---- Logging ----
 logging:
@@ -85,11 +84,10 @@ upstream:
       # OIDC client credentials flow (machine-to-machine)
       oidc:
         enabled: false
-        issuer: ""            # e.g. https://keycloak.example.com/realms/myrealm
+        discovery_url: ""     # full OIDC discovery URL
         client_id: ""
         client_secret: ""
         scopes: "openid"       # space-separated scope list
-        token_url: ""          # optional override (auto-discovered from issuer if empty)
 
       # Static credentials for legacy / simple APIs
       static:

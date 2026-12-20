@@ -4,14 +4,12 @@ package mcputils
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
@@ -78,8 +76,9 @@ var jwtValidAlgorithms = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "
 
 // serverAuthState holds the resolved JWKS keyfunc and validation config.
 type serverAuthState struct {
-	cfg ServerOIDCConfig
-	kf  keyfunc.Keyfunc
+	cfg    ServerOIDCConfig
+	issuer string
+	kf     keyfunc.Keyfunc
 }
 
 var (
@@ -98,21 +97,24 @@ func InitServerAuth(ctx context.Context, cfg ServerOIDCConfig) error {
 		if !cfg.Enabled {
 			return
 		}
-		jwksURI := cfg.JWKSURI
-		if jwksURI == "" {
-			uri, err := discoverJWKSURI(ctx, cfg.Issuer)
-			if err != nil {
-				serverAuthErr = fmt.Errorf("resolve JWKS URI from issuer discovery: %w", err)
-				return
-			}
-			jwksURI = uri
-		}
-		kf, err := keyfunc.NewDefaultCtx(ctx, []string{jwksURI})
+		doc, err := discoverOIDC(ctx, cfg.DiscoveryURL)
 		if err != nil {
-			serverAuthErr = fmt.Errorf("init JWKS client for %s: %w", jwksURI, err)
+			serverAuthErr = fmt.Errorf("OIDC discovery: %w", err)
 			return
 		}
-		serverAuth = &serverAuthState{cfg: cfg, kf: kf}
+		if err := validateOIDCURL(doc.JWKSURI); err != nil {
+			serverAuthErr = fmt.Errorf("discovery jwks_uri: %w", err)
+			return
+		}
+		allowInitialJWKSError := false
+		kf, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{doc.JWKSURI}, keyfunc.Override{
+			Client: oidcHTTPClient, NoErrorReturnFirstHTTPReq: &allowInitialJWKSError,
+		})
+		if err != nil {
+			serverAuthErr = fmt.Errorf("init OIDC JWKS client: %w", err)
+			return
+		}
+		serverAuth = &serverAuthState{cfg: cfg, issuer: doc.Issuer, kf: kf}
 	})
 	return serverAuthErr
 }
@@ -123,14 +125,13 @@ func ServerAuthEnabled() bool {
 	return cfg != nil && cfg.Server.Auth.OIDC.Enabled
 }
 
-// ServerIssuer returns the configured server OIDC issuer, published as
+// ServerIssuer returns the discovered server OIDC issuer, published as
 // an authorization server in the RFC 9728 metadata document.
 func ServerIssuer() string {
-	cfg := GetConfig()
-	if cfg == nil {
+	if serverAuth == nil {
 		return ""
 	}
-	return cfg.Server.Auth.OIDC.Issuer
+	return serverAuth.issuer
 }
 
 // ServerResource returns the configured frontend audience, which doubles
@@ -159,42 +160,6 @@ func ResourceMetadataURL(resource, metadataPath string) string {
 	return u.String()
 }
 
-type oidcDiscoveryDoc struct {
-	JWKSURI string `json:"jwks_uri"`
-}
-
-// discoverJWKSURI resolves the jwks_uri via OIDC discovery
-// (issuer + /.well-known/openid-configuration), mirroring the token_endpoint
-// discovery already used by the backend OIDC manager in auth.go.
-func discoverJWKSURI(ctx context.Context, issuer string) (string, error) {
-	discoveryURL := strings.TrimSuffix(issuer, "/") + "/.well-known/openid-configuration"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("create discovery request: %w", err)
-	}
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("discovery request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("discovery returned %d", resp.StatusCode)
-	}
-
-	var doc oidcDiscoveryDoc
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		return "", fmt.Errorf("parse discovery: %w", err)
-	}
-	if doc.JWKSURI == "" {
-		return "", fmt.Errorf("discovery missing jwks_uri")
-	}
-	return doc.JWKSURI, nil
-}
-
 // RequireBearerToken wraps an http.Handler with inbound JWT bearer token
 // validation (RFC 6750 §2.1, RFC 9068 JWT access tokens). When server OIDC
 // validation is disabled or InitServerAuth was never called, requests pass
@@ -218,7 +183,7 @@ func RequireBearerToken(resourceMetadataURL string, next http.Handler) http.Hand
 		claims := jwt.MapClaims{}
 		parserOpts := []jwt.ParserOption{
 			jwt.WithValidMethods(jwtValidAlgorithms),
-			jwt.WithIssuer(serverAuth.cfg.Issuer),
+			jwt.WithIssuer(serverAuth.issuer),
 			jwt.WithExpirationRequired(),
 		}
 		if serverAuth.cfg.Audience != "" {

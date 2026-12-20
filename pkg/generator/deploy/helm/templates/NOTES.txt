@@ -4,7 +4,7 @@ The MCP server has been deployed.
 
 **Service:** {{ include "__MCP_SERVER_NAME__.fullname" . }} ({{ .Values.service.type }})
   - MCP HTTP:  http://<service-ip>:{{ .Values.service.port }}/mcp
-{{- if .Values.config.mgmt.enabled }}
+{{- if .Values.mcp_config.mgmt.enabled }}
   - Mgmt/Health: http://<service-ip>:{{ .Values.service.mgmtPort }}/health
   - Metrics:   http://<service-ip>:{{ .Values.service.mgmtPort }}/metrics
 {{- end }}

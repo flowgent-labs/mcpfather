@@ -60,35 +60,39 @@ Create the name of the service account to use
 {{- end }}
 {{- end }}
 
-{{/*
-Secret name to use
-*/}}
-{{- define "__MCP_SERVER_NAME__.secretName" -}}
-{{- if eq .Values.secret.provider "static" }}
-{{- if .Values.secret.static.create }}
-{{- include "__MCP_SERVER_NAME__.fullname" . }}-secret
-{{- else }}
-{{- required "secret.static.externalName is required when static.create is false and provider is static" .Values.secret.static.externalName }}
-{{- end }}
-{{- else if eq .Values.secret.provider "gcp" }}
-{{- required "secretName helper is only valid for provider=static; provider=gcp uses CSI-mounted files" "" }}
-{{- else }}
-{{- required "secret.provider must be one of: static, gcp" .Values.secret.provider }}
-{{- end }}
+{{- define "__MCP_SERVER_NAME__.secretProvider" -}}
+{{- $provider := .Values.secret.provider -}}
+{{- if not (has $provider (list "kubernetes" "gcp" "aws" "azure" "alicloud" "vault")) -}}
+{{- fail "secret.provider must be one of kubernetes | gcp | aws | azure | alicloud | vault" -}}
+{{- end -}}
+{{- $provider -}}
 {{- end }}
 
-{{/*
-Return "true" when static k8s Secret should be rendered, else "".
-*/}}
-{{- define "__MCP_SERVER_NAME__.useStaticSecret" -}}
-{{- if and (eq .Values.secret.provider "static") .Values.secret.static.create }}true{{- end }}
-{{- end }}
+{{- define "__MCP_SERVER_NAME__.usesSecretCSI" -}}
+{{- if has (include "__MCP_SERVER_NAME__.secretProvider" .) (list "gcp" "aws" "azure" "alicloud") -}}true{{- end -}}
+{{- end -}}
 
-{{/*
-Return "true" when GCP Secret Manager is configured, else "".
-*/}}
-{{- define "__MCP_SERVER_NAME__.useGCPSecret" -}}
-{{- if eq .Values.secret.provider "gcp" }}true{{- end }}
+{{- define "__MCP_SERVER_NAME__.secretDir" -}}
+/var/secret
+{{- end -}}
+
+{{- define "__MCP_SERVER_NAME__.secretFileName" -}}
+__MCP_SERVER_NAME__.secret.env
+{{- end -}}
+
+{{- define "__MCP_SERVER_NAME__.vaultAnnotations" -}}
+{{- $path := required "secret.vault.secretName is required" .Values.secret.vault.secretName -}}
+{{- $version := toString .Values.secret.vault.kvVersion -}}
+{{- if not (has $version (list "1" "2")) -}}
+{{- fail "secret.vault.kvVersion must be 1 or 2" -}}
+{{- end -}}
+vault.hashicorp.com/agent-inject: "true"
+vault.hashicorp.com/agent-pre-populate-only: "true"
+vault.hashicorp.com/role: {{ required "secret.vault.role is required" .Values.secret.vault.role | quote }}
+vault.hashicorp.com/secret-volume-path-env: {{ include "__MCP_SERVER_NAME__.secretDir" . }}
+vault.hashicorp.com/agent-inject-file-env: {{ include "__MCP_SERVER_NAME__.secretFileName" . | quote }}
+vault.hashicorp.com/agent-inject-secret-env: {{ $path | quote }}
+vault.hashicorp.com/agent-inject-template-env: {{ printf "{{- with secret %q -}}{{ %s }}{{- end -}}" $path (ternary ".Data.env" ".Data.data.env" (eq $version "1")) | quote }}
 {{- end }}
 
 {{/*

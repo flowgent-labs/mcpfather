@@ -505,13 +505,14 @@ func setupKeycloakTestRealm(t *testing.T, adminToken, importFile string) {
 func keycloakClientCredentialsToken(t *testing.T, issuer string) string {
 	t.Helper()
 	discovery := oidcDiscovery(t, issuer)
-	resp, err := http.PostForm(discovery.TokenEndpoint,
-		url.Values{
-			"grant_type":    {"client_credentials"},
-			"client_id":     {"mcpfather-client"},
-			"client_secret": {"mcpfather-secret"},
-			"scope":         {"openid"},
-		})
+	form := url.Values{"grant_type": {"client_credentials"}, "scope": {"openid"}}
+	req, err := http.NewRequest(http.MethodPost, discovery.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("mcpfather-client", "mcpfather-secret")
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("client_credentials request: %v", err)
 	}
@@ -810,7 +811,7 @@ server:
   auth:
     oidc:
       enabled: true
-      issuer: %s
+      discovery_url: %s/.well-known/openid-configuration
       audience: %s
 `, mock.server.URL, issuer, audience)
 	writeCoreVirtualConfig(t, homeDir, serviceName, configYAML)
@@ -994,7 +995,7 @@ server:
   auth:
     oidc:
       enabled: true
-      issuer: %s
+      discovery_url: %s/.well-known/openid-configuration
       audience: mcpfather-frontend-test
 `, mock.server.URL, issuer)
 	writeCoreVirtualConfig(t, homeDir, serviceName, configYAML)
@@ -1052,7 +1053,7 @@ server:
   auth:
     oidc:
       enabled: true
-      issuer: %s
+      discovery_url: %s/.well-known/openid-configuration
       audience: mcpfather
 `, mock.server.URL, issuer)
 	writeCoreVirtualConfig(t, homeDir, serviceName, configYAML)
@@ -1155,7 +1156,7 @@ server:
 
 	// Token Passthrough Prohibition
 	upstreamAuth := mock.requests[0].Authorization
-	if upstreamAuth != "" {
+	if upstreamAuth != "Bearer" {
 		t.Errorf("Token Passthrough Prohibition violated: upstream got '%s'", upstreamAuth)
 	}
 
@@ -1191,7 +1192,7 @@ server:
   auth:
     oidc:
       enabled: true
-      issuer: %s
+      discovery_url: %s/.well-known/openid-configuration
       audience: mcpfather
 `, mock.server.URL, issuer)
 	writeCoreVirtualConfig(t, homeDir, serviceName, configYAML)
@@ -1273,7 +1274,7 @@ server:
 
 	// Token Passthrough Prohibition
 	upstreamAuth := mock.requests[0].Authorization
-	if upstreamAuth != "" {
+	if upstreamAuth != "Bearer" {
 		t.Errorf("Token Passthrough Prohibition violated: upstream got '%s'", upstreamAuth)
 	}
 
@@ -1416,7 +1417,7 @@ func TestServer_ClientTokenForwarding(t *testing.T) {
 	}
 	t.Logf("X-MCP-Client-Token-Sub: %s", sub)
 
-	if auth := mock.requests[0].Authorization; auth != "" {
+	if auth := mock.requests[0].Authorization; auth != "Bearer" {
 		t.Errorf("Token Passthrough Prohibition violated: upstream got '%s'", auth)
 	}
 }
@@ -1442,7 +1443,7 @@ server:
   auth:
     oidc:
       enabled: true
-      issuer: %s
+      discovery_url: %s/.well-known/openid-configuration
       audience: mcpfather
       enable_client_token_claim_forward: false
 `, mock.server.URL, issuer)

@@ -3,6 +3,7 @@
 package mcputils
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,9 +13,11 @@ import (
 	"sync"
 
 	"github.com/go-viper/mapstructure/v2"
-	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
 
 	"{{.ModuleName}}/pkg/mcpconfig"
+	virtualconfig "{{.ModuleName}}/pkg/mcpvirtual/config"
+	"{{.ModuleName}}/pkg/mcpvirtual/engine"
 )
 
 // ---- type aliases (canonical definitions in serverconfig package) ----
@@ -47,6 +50,7 @@ var (
 	globalCfg   *Config
 	globalCfgMu sync.RWMutex
 	serviceName string
+	configFile  string
 )
 
 // SetConfig stores the global config for use by all packages.
@@ -69,117 +73,200 @@ const envPrefix = "MCP__"
 
 // ---- config loading ----
 
-// LoadConfig reads config.yaml from $HOME/.{serviceName}/config.yaml using viper.
-// MCP__ environment variables override all config file values (structs, maps, and arrays),
-// with Spring Boot-style 0-based index notation for slices (e.g. MCP__VIRTUAL_TOOLS__0__NAME).
-// Priority: CLI flags (where applicable) > ENV > config.yaml.
-// Returns defaults when the file is missing.
 func LoadConfig(name string) (*Config, error) {
+	return LoadConfigFiles(name, "", "")
+}
+
+// LoadConfigFiles applies process environment, env file, YAML and application defaults in that order.
+func LoadConfigFiles(name, configPath, envPath string) (*Config, error) {
 	serviceName = name
-	home, err := os.UserHomeDir()
+	env, err := configEnvironment(envPath)
 	if err != nil {
-		return nil, fmt.Errorf("home dir: %w", err)
+		return nil, err
 	}
-	// Allow MCP__SERVER__NAME env to point to a custom config location.
-	configDir := serviceName
-	if env := os.Getenv("MCP__SERVER__NAME"); env != "" {
-		configDir = env
-	}
-	configPath := filepath.Join(home, "."+configDir, "config.yaml")
-
-	v := viper.New()
-	v.SetConfigFile(configPath)
-	v.SetConfigType("yaml")
-
-	if err := v.ReadInConfig(); err != nil {
-		if os.IsNotExist(err) {
-			cfg := mcpconfig.DefaultConfig()
-			applyEnvToConfig(cfg)
-			return cfg, nil
+	useDefaultPath := configPath == ""
+	if useDefaultPath {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("home dir: %w", err)
 		}
+		configDir := name
+		if value := env["MCP__SERVER__NAME"]; value != "" {
+			configDir = value
+		}
+		configPath = filepath.Join(home, "."+configDir, "config.yaml")
+	}
+
+	configFile = configPath
+	data, err := os.ReadFile(configPath)
+	if err != nil && !(useDefaultPath && os.IsNotExist(err)) {
 		return nil, fmt.Errorf("read config %s: %w", configPath, err)
+	}
+	var settings map[string]any
+	if err := yaml.Unmarshal(data, &settings); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", configPath, err)
+	}
+	seen := make(map[string]string)
+	upstreams, _ := settings["upstream"].(map[string]any)
+	for name, entry := range upstreams {
+		backend, _ := entry.(map[string]any)
+		_, misplacedOIDC := backend["oidc"]
+		_, misplacedStatic := backend["static"]
+		if name == "oidc" || name == "static" || misplacedOIDC || misplacedStatic {
+			return nil, fmt.Errorf("configure credentials under upstream.<backend>.auth")
+		}
+		segment := keyToEnvSegment(name)
+		if !validEnvName(segment) || strings.Contains(segment, "__") {
+			return nil, fmt.Errorf("invalid upstream name %q for environment binding", name)
+		}
+		if other, ok := seen[segment]; ok {
+			return nil, fmt.Errorf("upstreams %q and %q share environment segment %q", other, name, segment)
+		}
+		seen[segment] = name
 	}
 
 	cfg := mcpconfig.DefaultConfig()
-	if err := v.Unmarshal(cfg, viperDecoderOpts()); err != nil {
+	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		TagName: "yaml", MatchName: matchConfigKey, WeaklyTypedInput: true, Result: cfg,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(expandConfigValue(settings, "", env)); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", configPath, err)
 	}
 
 	// Apply MCP__ env overrides via reflection-based setByPath (env > YAML).
 	// This handles all config sections including array indices
 	// (e.g. MCP__NATIVE_TOOLS__EXPOSE__INCLUDES__0=Tool1).
-	applyEnvToConfig(cfg)
+	for key := range env {
+		if strings.HasPrefix(key, "MCP__UPSTREAM__OIDC__") || strings.HasPrefix(key, "MCP__UPSTREAM__STATIC__") {
+			return nil, fmt.Errorf("configure credentials with MCP__UPSTREAM__<BACKEND>__AUTH__ variables")
+		}
+	}
+	applyEnvToConfig(cfg, env)
+	for name, backend := range cfg.Upstream {
+		if !backend.Auth.OIDC.Enabled {
+			continue
+		}
+		if backend.Endpoint == "" || name == "default" && backend.Endpoint == defaultUpstreamEndpoint {
+			return nil, fmt.Errorf("OIDC requires an explicit upstream.%s.endpoint", name)
+		}
+		switch backend.Auth.OIDC.AuthMethod {
+		case "", "client_secret_basic", "private_key_jwt":
+		default:
+			return nil, fmt.Errorf("unsupported upstream.%s.auth.oidc.auth_method %q", name, backend.Auth.OIDC.AuthMethod)
+		}
+	}
 
 	return cfg, nil
 }
 
-func viperDecoderOpts() viper.DecoderConfigOption {
-	return func(c *mapstructure.DecoderConfig) {
-		c.TagName = "yaml"
-		c.MatchName = matchConfigKey
+// NewVirtualEngine uses the same effective configuration as the native tools.
+func NewVirtualEngine(registry engine.ToolRegistry) (*engine.Engine, error) {
+	cfg := GetConfig()
+	tools := &virtualconfig.Config{}
+	if cfg != nil {
+		data, err := yaml.Marshal(map[string]any{"virtual_tools": cfg.VirtualTools})
+		if err != nil {
+			return nil, err
+		}
+		if err := yaml.Unmarshal(data, tools); err != nil {
+			return nil, fmt.Errorf("decode virtual tools: %w", err)
+		}
+	}
+	return engine.NewFromConfig(tools, registry, &NamedUpstreamHTTPClient{})
+}
+
+// configEnvironment reads a projected credential bundle without executing it.
+// Process environment variables override its values.
+func configEnvironment(path string) (map[string]string, error) {
+	env := make(map[string]string)
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read credential file: %w", err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			if trimmed := strings.TrimSpace(line); trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			key, value, ok := strings.Cut(line, "=")
+			if !ok || !validEnvName(key) {
+				return nil, fmt.Errorf("invalid credential assignment on line %d", i+1)
+			}
+			if strings.HasPrefix(value, "\"") {
+				value, err = strconv.Unquote(value)
+				if err != nil {
+					return nil, fmt.Errorf("invalid quoted credential on line %d", i+1)
+				}
+			}
+			env[key] = value
+		}
+	}
+	for _, entry := range os.Environ() {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && validEnvName(key) {
+			env[key] = value
+		}
+	}
+	return env, nil
+}
+
+func validEnvName(key string) bool {
+	return key != "" && strings.IndexFunc(key, func(r rune) bool {
+		return !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_')
+	}) < 0
+}
+
+// expandConfigValue resolves environment overrides and whole-value placeholders before typed decoding.
+func expandConfigValue(value any, path string, env map[string]string) any {
+	switch value := value.(type) {
+	case map[string]any:
+		for key, item := range value {
+			value[key] = expandConfigValue(item, path+"__"+keyToEnvSegment(key), env)
+		}
+		return value
+	case []any:
+		for i, item := range value {
+			value[i] = expandConfigValue(item, path+"__"+strconv.Itoa(i), env)
+		}
+		return value
+	default:
+		if override, ok := env["MCP"+path]; ok {
+			return override
+		}
+		if raw, ok := value.(string); ok && strings.HasPrefix(raw, "${") && strings.HasSuffix(raw, "}") {
+			name, fallback, _ := strings.Cut(raw[2:len(raw)-1], ":-")
+			if validEnvName(name) {
+				if resolved := env[name]; resolved != "" {
+					return resolved
+				}
+				return fallback
+			}
+		}
+		return value
 	}
 }
 
-// applyEnvOverrides walks the Config schema via reflection, maps each leaf field to
-// its MCP__ env var name, and calls v.Set for every matching environment variable.
-// Map-valued fields (upstream.*) are handled by iterating the runtime keys.
-// Array indices are supported via envVarToPath fallback for unmatched MCP__ env vars.
-func applyEnvOverrides(v *viper.Viper, cfg *Config) {
-	envToKey := make(map[string]string)
-	collectEnvKeys(reflect.TypeOf(cfg).Elem(), nil, envToKey)
+// applyEnvToConfig binds environment values to typed fields omitted from YAML as well.
+func applyEnvToConfig(cfg *Config, env map[string]string) {
+	root := reflect.ValueOf(cfg).Elem()
+	envToPath := make(map[string][]string)
+	collectEnvKeys(root, nil, envToPath)
 
-	// Handle map entries: for each upstream key, walk the value struct's fields.
-	for name := range cfg.Upstream {
-		collectEnvKeys(reflect.TypeOf(UpstreamEntryConfig{}), []string{"upstream", name}, envToKey)
-	}
-
-	for _, e := range os.Environ() {
-		name, val, ok := strings.Cut(e, "=")
-		if !ok {
-			continue
-		}
-		if key, found := envToKey[name]; found {
-			v.Set(key, val)
-		} else if dotted, ok := envVarToPath(name); ok {
-			// Use reflection-based setByPath for array indices and other
-			// paths not pre-computed by collectEnvKeys — Viper's v.Set
-			// doesn't handle numeric array indices in dotted paths.
-			setByPath(reflect.ValueOf(cfg).Elem(), strings.Split(dotted, "."), val)
-		}
-	}
-}
-
-// applyEnvToConfig sets MCP__ env vars directly on cfg fields via reflection,
-// using the same env-to-dotted-path mapping as applyEnvOverrides. This avoids
-// viper Unmarshal which zeroes defaults in map entries like
-// upstream.default.enable_mcp_session_forward.
-//
-// Works generically for any field in the Config tree — structs, maps, slices,
-// strings, bools, ints. Map entries (upstream.*) are discovered by iterating the
-// runtime map keys of cfg.Upstream. Array indices use envVarToPath fallback.
-func applyEnvToConfig(cfg *Config) {
-	envToKey := make(map[string]string)
-	collectEnvKeys(reflect.TypeOf(cfg).Elem(), nil, envToKey)
-	for name := range cfg.Upstream {
-		collectEnvKeys(reflect.TypeOf(UpstreamEntryConfig{}), []string{"upstream", name}, envToKey)
-	}
-
-	for _, e := range os.Environ() {
-		name, val, ok := strings.Cut(e, "=")
-		if !ok {
-			continue
-		}
-		dotted, found := envToKey[name]
+	for name, val := range env {
+		path, found := envToPath[name]
 		if !found {
-			// Fallback: generic env→dotted path for array indices and other
-			// paths not pre-computed by collectEnvKeys.
-			var ok bool
-			dotted, ok = envVarToPath(name)
+			// An environment override can introduce a new slice index.
+			dotted, ok := envVarToPath(name)
 			if !ok {
 				continue
 			}
+			path = strings.Split(dotted, ".")
 		}
-		setByPath(reflect.ValueOf(cfg).Elem(), strings.Split(dotted, "."), val)
+		setByPath(root, path, val)
 	}
 }
 
@@ -311,51 +398,43 @@ func setLeafValue(f reflect.Value, val string) {
 	}
 }
 
-// collectEnvKeys walks a config struct via reflection and records, for every leaf
-// field, its canonical MCP__ env var name → dotted viper key path.
-func collectEnvKeys(t reflect.Type, path []string, out map[string]string) {
-	for t.Kind() == reflect.Ptr {
-		t = t.Elem()
+// collectEnvKeys walks typed fields, populated maps and slices without flattening backend names.
+func collectEnvKeys(value reflect.Value, path []string, out map[string][]string) {
+	for value.Kind() == reflect.Ptr {
+		if value.IsNil() {
+			value = reflect.Zero(value.Type().Elem())
+		} else {
+			value = value.Elem()
+		}
 	}
-	if t.Kind() != reflect.Struct {
-		return
+	child := func(key string, field reflect.Value) {
+		collectEnvKeys(field, append(append([]string(nil), path...), key), out)
 	}
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		tag := strings.Split(f.Tag.Get("yaml"), ",")[0]
-		if tag == "" || tag == "-" {
-			continue
-		}
-		segs := append(append([]string(nil), path...), tag)
-
-		ft := f.Type
-		for ft.Kind() == reflect.Ptr {
-			ft = ft.Elem()
-		}
-		if ft.Kind() == reflect.Struct {
-			collectEnvKeys(ft, segs, out)
-			continue
-		}
-		// Slice of structs: walk element type with placeholder index "0"
-		// (Spring Boot-style: MCP__VIRTUAL_TOOLS__0__NAME).
-		if ft.Kind() == reflect.Slice {
-			et := ft.Elem()
-			for et.Kind() == reflect.Ptr {
-				et = et.Elem()
+	switch value.Kind() {
+	case reflect.Struct:
+		for i := range value.NumField() {
+			field := value.Type().Field(i)
+			tag, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+			if field.IsExported() && tag != "" && tag != "-" {
+				child(tag, value.Field(i))
 			}
-			if et.Kind() == reflect.Struct {
-				collectEnvKeys(et, append(append([]string(nil), segs...), "0"), out)
+		}
+	case reflect.Map:
+		if value.Type().Key().Kind() == reflect.String {
+			for iter := value.MapRange(); iter.Next(); {
+				child(iter.Key().String(), iter.Value())
 			}
-			continue
 		}
-		envSegs := make([]string, len(segs))
-		for j, s := range segs {
-			envSegs[j] = keyToEnvSegment(s)
+	case reflect.Slice, reflect.Array:
+		for i := range value.Len() {
+			child(strconv.Itoa(i), value.Index(i))
 		}
-		out[envPrefix+strings.Join(envSegs, "__")] = strings.Join(segs, ".")
+	case reflect.String, reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Float32, reflect.Float64:
+		segments := make([]string, len(path))
+		for i, key := range path {
+			segments[i] = keyToEnvSegment(key)
+		}
+		out[envPrefix+strings.Join(segments, "__")] = path
 	}
 }
 
@@ -438,6 +517,9 @@ func resolveServiceName() string {
 
 // VirtualConfigPath returns the path to the config file for diagnostics and logging.
 func VirtualConfigPath() string {
+	if configFile != "" {
+		return configFile
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -470,29 +552,34 @@ func IsDefaultUpstreamEndpoint() bool {
 	return !ok || d.Endpoint == "" || d.Endpoint == defaultUpstreamEndpoint
 }
 
-// GetUpstreamToken returns the appropriate backend (outbound) web token for the default backend:
-//  1. OIDC access token (if upstream.default.auth.oidc is enabled)
-//  2. Static web token from config (or web_token_file)
-//
-// This is always the MCP server's own credential — it is never derived from
-// the inbound client token (see the server token passthrough prohibition).
-func GetUpstreamToken() string {
+// GetUpstreamToken returns the MCP server credential for the selected upstream.
+func GetUpstreamToken(ctx context.Context, name string) (string, error) {
 	cfg := GetConfig()
-	if cfg != nil {
-		d, ok := cfg.Upstream["default"]
-		if !ok {
-			return ""
+	if cfg == nil {
+		return "", nil
+	}
+	upstream := cfg.Upstream[name]
+	if upstream.Auth.OIDC.Enabled {
+		manager := upstreamOIDC[name]
+		if manager == nil {
+			return "", fmt.Errorf("OIDC is not initialized for upstream %q", name)
 		}
-		if d.Auth.OIDC.Enabled {
-			return GetOIDCToken()
+		token, err := manager.accessToken(ctx)
+		if err != nil {
+			return "", fmt.Errorf("upstream %q authentication: %w", name, err)
 		}
-		if d.Auth.Static.WebToken != "" {
-			return d.Auth.Static.WebToken
-		}
-		if d.Auth.Static.WebTokenFile != "" {
-			if data, err := os.ReadFile(d.Auth.Static.WebTokenFile); err == nil {
-				return strings.TrimSpace(string(data))
-			}
+		return token, nil
+	}
+	return staticUpstreamToken(upstream.Auth.Static), nil
+}
+
+func staticUpstreamToken(cfg StaticAuthConfig) string {
+	if token := strings.TrimSpace(cfg.WebToken); token != "" {
+		return token
+	}
+	if cfg.WebTokenFile != "" {
+		if data, err := os.ReadFile(cfg.WebTokenFile); err == nil {
+			return strings.TrimSpace(string(data))
 		}
 	}
 	return ""
@@ -527,29 +614,6 @@ func GetNamedUpstreamEndpoint(name string) string {
 		}
 	}
 	return ""
-}
-
-// GetNamedUpstreamToken returns the bearer token for a named backend upstream.
-// Falls back to the default backend auth if the named entry has no auth configured.
-func GetNamedUpstreamToken(name string) string {
-	cfg := GetConfig()
-	if cfg == nil {
-		return ""
-	}
-	if u, ok := cfg.Upstream[name]; ok {
-		if u.Auth.OIDC.Enabled {
-			return GetOIDCToken()
-		}
-		if u.Auth.Static.WebToken != "" {
-			return u.Auth.Static.WebToken
-		}
-		if u.Auth.Static.WebTokenFile != "" {
-			if data, err := os.ReadFile(u.Auth.Static.WebTokenFile); err == nil {
-				return strings.TrimSpace(string(data))
-			}
-		}
-	}
-	return GetUpstreamToken()
 }
 
 // GetNamedUpstreamCookie returns the static cookie for a named backend upstream.

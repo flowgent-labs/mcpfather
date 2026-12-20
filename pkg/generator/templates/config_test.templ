@@ -3,6 +3,7 @@
 package mcputils
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,7 +93,10 @@ func TestGetUpstreamToken(t *testing.T) {
 				Static: mcpconfig.StaticAuthConfig{WebToken: "test-token"},
 			},
 		}}})
-		got := GetUpstreamToken()
+		got, err := GetUpstreamToken(context.Background(), "default")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if got != "test-token" {
 			t.Errorf("got %q, want %q", got, "test-token")
 		}
@@ -105,7 +109,7 @@ func TestGetUpstreamToken(t *testing.T) {
 				Static: mcpconfig.StaticAuthConfig{WebTokenFile: tmpFile},
 			},
 		}}})
-		got := GetUpstreamToken()
+		got, _ := GetUpstreamToken(context.Background(), "default")
 		if got != "file-token" {
 			t.Errorf("got %q, want %q", got, "file-token")
 		}
@@ -118,7 +122,7 @@ func TestGetUpstreamToken(t *testing.T) {
 				Static: mcpconfig.StaticAuthConfig{WebTokenFile: tmpFile},
 			},
 		}}})
-		got := GetUpstreamToken()
+		got, _ := GetUpstreamToken(context.Background(), "default")
 		if got != "padded-token" {
 			t.Errorf("token should be trimmed, got %q", got)
 		}
@@ -129,14 +133,14 @@ func TestGetUpstreamToken(t *testing.T) {
 				Static: mcpconfig.StaticAuthConfig{WebTokenFile: "/nonexistent/token"},
 			},
 		}}})
-		got := GetUpstreamToken()
+		got, _ := GetUpstreamToken(context.Background(), "default")
 		if got != "" {
 			t.Errorf("expected empty for missing file, got %q", got)
 		}
 	})
 	t.Run("nil config returns empty", func(t *testing.T) {
 		SetConfig(nil)
-		got := GetUpstreamToken()
+		got, _ := GetUpstreamToken(context.Background(), "default")
 		if got != "" {
 			t.Errorf("expected empty, got %q", got)
 		}

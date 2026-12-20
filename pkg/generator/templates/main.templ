@@ -130,6 +130,8 @@ Options:
                                      cli mode: invoke a tool directly from the command line
   -p, --port <number>                HTTP server port (default 8080)
   --metrics-port <number>           Override mgmt.port from config.yaml (0: use config)
+  -c, --config <path>               Runtime YAML config file
+  -E, --env-file <path>             KEY=VALUE environment file
   -v, --verbose <0-10>              Request logging verbosity (kubectl-style progressive)
                                       0=silent, 1-3=status+duration, 4-7=+headers(names),
                                       8-9=+headers(values)+body(len), 10=+body(content)
@@ -167,8 +169,7 @@ func printDefaultConfigYAML() {
 	fmt.Println("  auth:")
 	fmt.Println("    oidc:")
 	fmt.Println("      enabled: false")
-	fmt.Println("      issuer: \"\"            # e.g. https://idp.example.com/realms/myrealm")
-	fmt.Println("      jwks_uri: \"\"          # optional override (auto-discovered from issuer if empty)")
+	fmt.Println("      discovery_url: \"\"     # e.g. https://idp.example.com/realms/myrealm/.well-known/openid-configuration")
 	fmt.Println("      audience: \"\"          # expected JWT \"aud\" claim; also published as the RFC 9728 protected-resource identifier")
 	fmt.Println("      # When true, validated JWT claims (sub, email) are forwarded upstream")
 	fmt.Println("      # as X-MCP-Client-Token-Sub and X-MCP-Client-Token-Email headers.")
@@ -176,6 +177,7 @@ func printDefaultConfigYAML() {
 	fmt.Println("      # Additional JWT claims to forward as X-MCP-Client-Token-<Header-Name> headers.")
 	fmt.Println("      # e.g. [\"given_name\", \"family_name\", \"preferred_username\"]")
 	fmt.Println("      # additional_client_token_claim_forward: []")
+	fmt.Println("      additional_client_token_claim_forward: []")
 	fmt.Println()
 	fmt.Println("  # ---- Temporary File System (TFS) Data Plane ----")
 	fmt.Println("  # Built-in REST API for binary file transfer, separate from the")
@@ -189,7 +191,7 @@ func printDefaultConfigYAML() {
 	fmt.Println("    # Empty means auto-detect from the inbound /mcp request Host/X-Forwarded-* headers.")
 	fmt.Println("    base_uri: \"\"")
 	fmt.Println("    # Completed temporary files older than this are removed by the background clean job.")
-	fmt.Println("    clean-job-ttl-seconds: \"5m\"")
+	fmt.Println("    clean_job_ttl_seconds: \"5m\"")
 	fmt.Println()
 	fmt.Println("# ---- Logging ----")
 	fmt.Println("logging:")
@@ -230,19 +232,15 @@ func printDefaultConfigYAML() {
 	fmt.Println("    # When true, the MCP session ID is forwarded as X-MCP-Session-ID header.")
 	fmt.Println("    enable_mcp_session_forward: true")
 	fmt.Println("    auth:")
-	fmt.Println("      # OIDC client credentials flow (machine-to-machine)")
 	fmt.Println("      oidc:")
 	fmt.Println("        enabled: false")
-	fmt.Println("        issuer: \"\"            # e.g. https://keycloak.example.com/realms/myrealm")
+	fmt.Println("        discovery_url: \"\"")
 	fmt.Println("        client_id: \"\"")
-	fmt.Println("        client_secret: \"\"")
-	fmt.Println("        client_secret_file: \"\" # path to file containing OIDC client secret (K8s secrets)")
-	fmt.Println("        scopes: \"openid\"       # space-separated scope list")
-	fmt.Println("        grant_type: \"\"         # empty = client_credentials; set password for password grant")
-	fmt.Println("        token_url: \"\"          # optional override (auto-discovered from issuer if empty)")
-	fmt.Println("        username: \"\"           # only used when grant_type=password")
-	fmt.Println("        password: \"\"           # only used when grant_type=password")
-	fmt.Println()
+	fmt.Println("        auth_method: client_secret_basic # or private_key_jwt")
+	fmt.Println("        scopes: \"openid\"")
+	fmt.Println("        client_secret: \"\" # Prefer MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET")
+	fmt.Println("        client_private_key: \"\" # Or ${MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY}")
+	fmt.Println("        client_private_key_file: \"\" # Alternative PEM source")
 	fmt.Println("      # Static credentials for legacy / simple APIs")
 	fmt.Println("      static:")
 	fmt.Println("        web_token: \"\"           # static web token (Bearer / Basic / raw)")
@@ -313,6 +311,10 @@ func main() {
 	flag.StringVar(transport, "transport", "stdio", "Transport mode: stdio, http, or cli")
 	port := flag.Int("p", 8080, "HTTP server port (only used when transport=http)")
 	flag.IntVar(port, "port", 8080, "HTTP server port (only used when transport=http)")
+	configPath := flag.String("config", "", "Runtime YAML configuration file")
+	flag.StringVar(configPath, "c", "", "Runtime YAML configuration file")
+	envPath := flag.String("env-file", "", "KEY=VALUE environment file")
+	flag.StringVar(envPath, "E", "", "KEY=VALUE environment file")
 	metricsPort := flag.Int("metrics-port", 0, "Override mgmt.port from config.yaml (0: use config)")
 	verbose := flag.Int("v", 0, "Request logging verbosity level (0-10)")
 	flag.IntVar(verbose, "verbose", 0, "Request logging verbosity level (0-10)")
@@ -332,12 +334,10 @@ func main() {
 	}
 
 	// Load config from $HOME/.{serviceName}/config.yaml with MCP__ env overrides
-	cfg, err := mcputils.LoadConfig("{{.ServiceName}}")
+	cfg, err := mcputils.LoadConfigFiles("{{.ServiceName}}", *configPath, *envPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: config load failed: %v\n", err)
-	}
-	if cfg == nil {
-		cfg = &mcputils.Config{}
+		fmt.Fprintf(os.Stderr, "Error: config load failed: %v\n", err)
+		os.Exit(1)
 	}
 	mcputils.SetConfig(cfg)
 	if err := mcputils.ConfigureHTTPMiddleware(cfg); err != nil {
@@ -346,8 +346,7 @@ func main() {
 	}
 
 	// Initialize backend (outbound) credential managers (no-op if disabled)
-	mcputils.InitOIDC(cfg.Upstream["default"].Auth.OIDC)
-	defer mcputils.ShutdownOIDC()
+	mcputils.InitOIDC(cfg.Upstream)
 
 	mcputils.SetVerbosity(*verbose)
 

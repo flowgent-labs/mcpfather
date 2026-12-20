@@ -15,7 +15,6 @@ import (
 	mcputils "{{ .HelpersImportPath }}"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"{{.VirtualImportPath}}/engine"
 	"{{.VirtualImportPath}}/pipeline"
 )
 
@@ -48,8 +47,7 @@ func (r *virtualRegistry) CallTool(ctx context.Context, name string, args map[st
 
 // loadVirtualTools loads virtual tools from config and returns a name→entry map.
 func loadVirtualTools() map[string]pipeline.VirtualToolEntry {
-	cfgPath := mcputils.VirtualConfigPath()
-	aggEngine, err := engine.New(cfgPath, &virtualRegistry{}, &mcputils.NamedUpstreamHTTPClient{})
+	aggEngine, err := mcputils.NewVirtualEngine(&virtualRegistry{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to load virtual tools: %v\n", err)
 		return nil
@@ -69,7 +67,7 @@ func loadVirtualTools() map[string]pipeline.VirtualToolEntry {
 // ListTools prints all available tools as subcommands with one-line descriptions.
 // Respects the config.yaml tools.expose filter if present.
 func ListTools() {
-	cfg, _ := mcputils.LoadConfig("{{ .ServiceName }}")
+	cfg := mcputils.GetConfig()
 	enabled := resolveEnabledTools(cfg)
 
 	type toolInfo struct {
@@ -152,9 +150,8 @@ func Call(binName, toolName string, args []string) error {
 }
 
 func callNative(binName, toolName string, args []string, entry mcptools.ToolEntry) error {
-	cfg, _ := mcputils.LoadConfig("{{.ServiceName}}")
+	cfg := mcputils.GetConfig()
 	if cfg != nil {
-		mcputils.SetConfig(cfg)
 		if cfg.Tools.Expose != nil {
 			enabled := resolveEnabledTools(cfg)
 			if enabled != nil && !enabled[toolName] {

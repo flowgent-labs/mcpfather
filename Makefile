@@ -1,4 +1,4 @@
-.PHONY: build build-all test-ut test-it install clean gen-config-dsl-schema \
+.PHONY: build build-all test-ut test-it test-it-deploy install clean gen-config-dsl-schema \
 	build-image push-image help
 
 BINARY_NAME := mcpfather
@@ -81,8 +81,11 @@ test-it:
 	IT_BATCH='08/$(IT_BATCH_TOTAL) virtual-e2e-use-cases' $(TEST_GO_NETWORK_ENV) GOMAXPROCS=$(IT_GOMAXPROCS) GOFLAGS=$(IT_GOFLAGS) go test $(IT_TEST_FLAGS) ./it/ -run '$(IT_VIRTUAL_E2E_RE)'
 	IT_BATCH='09/$(IT_BATCH_TOTAL) oidc-resource-server' $(TEST_GO_NETWORK_ENV) GOMAXPROCS=$(IT_GOMAXPROCS) GOFLAGS=$(IT_GOFLAGS) go test $(IT_TEST_FLAGS) ./it/ -run '$(IT_OIDC_SERVER_RE)'
 	IT_BATCH='10/$(IT_BATCH_TOTAL) oidc-upstream-client' $(TEST_GO_NETWORK_ENV) GOMAXPROCS=$(IT_GOMAXPROCS) GOFLAGS=$(IT_GOFLAGS) go test $(IT_TEST_FLAGS) ./it/ -run '$(IT_OIDC_UPSTREAM_RE)'
-	IT_BATCH='11/$(IT_BATCH_TOTAL) deploy-full-e2e' $(TEST_GO_NETWORK_ENV) GOMAXPROCS=$(IT_GOMAXPROCS) GOFLAGS=$(IT_GOFLAGS) go test $(IT_TEST_FLAGS) ./it/ -run '$(IT_DEPLOY_FULL_RE)'
+	$(MAKE) test-it-deploy
 	IT_BATCH='12/$(IT_BATCH_TOTAL) deploy-helm-ingress' $(TEST_GO_NETWORK_ENV) GOMAXPROCS=$(IT_GOMAXPROCS) GOFLAGS=$(IT_GOFLAGS) go test $(IT_TEST_FLAGS) ./it/ -run '$(IT_DEPLOY_MISC_RE)'
+
+test-it-deploy:
+	IT_BATCH='11/$(IT_BATCH_TOTAL) deploy-full-e2e' $(TEST_GO_NETWORK_ENV) GOMAXPROCS=$(IT_GOMAXPROCS) GOFLAGS=$(IT_GOFLAGS) go test $(IT_TEST_FLAGS) ./it/ -run '$(IT_DEPLOY_FULL_RE)'
 
 install:
 	go install $(BUILD_FLAGS) $(LDFLAGS) $(CMD_PATH)

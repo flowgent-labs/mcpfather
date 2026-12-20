@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -130,7 +131,7 @@ func (s *oidcServer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
-		"token_endpoint_auth_methods_supported": []string{"client_secret_post"},
+		"token_endpoint_auth_methods_supported": []string{"client_secret_basic"},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(disc)
@@ -161,11 +162,12 @@ func (s *oidcServer) handleToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *oidcServer) handleClientCredentials(w http.ResponseWriter, r *http.Request) {
-	clientID := r.FormValue("client_id")
-	clientSecret := r.FormValue("client_secret")
+	encodedID, encodedSecret, basic := r.BasicAuth()
+	clientID, idErr := url.QueryUnescape(encodedID)
+	clientSecret, secretErr := url.QueryUnescape(encodedSecret)
 
 	expectedSecret, ok := s.clients[clientID]
-	if !ok || clientSecret != expectedSecret {
+	if !basic || idErr != nil || secretErr != nil || !ok || clientSecret != expectedSecret {
 		http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
 		return
 	}

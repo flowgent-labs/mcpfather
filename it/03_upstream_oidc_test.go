@@ -50,7 +50,7 @@ func TestOIDCConfigEnvOverrides(t *testing.T) {
 
 	envVars := []string{
 		"MCP__UPSTREAM__DEFAULT__AUTH__OIDC__ENABLED=true",
-		"MCP__UPSTREAM__DEFAULT__AUTH__OIDC__ISSUER=" + issuer,
+		"MCP__UPSTREAM__DEFAULT__AUTH__OIDC__DISCOVERY_URL=" + issuer + "/.well-known/openid-configuration",
 		"MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_ID=mcpfather-client",
 		"MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET=mcpfather-secret",
 		"MCP__UPSTREAM__DEFAULT__AUTH__OIDC__SCOPES=openid",
@@ -247,7 +247,7 @@ upstream:
     auth:
       oidc:
         enabled: true
-        issuer: %s
+        discovery_url: %s/.well-known/openid-configuration
         client_id: mcpfather-client
         client_secret: mcpfather-secret
         scopes: openid
@@ -322,8 +322,8 @@ upstream:
     auth:
       oidc:
         enabled: true
-        issuer: %s
-        client_id: test-client
+        discovery_url: %s/.well-known/openid-configuration
+        client_id: overwritten-by-env
         client_secret_file: %s
         scopes: openid
     endpoint: %s
@@ -336,6 +336,7 @@ upstream:
 	cmd.Env = testProcessEnv(
 		"HOME="+homeDir,
 		"MCP__UPSTREAM__DEFAULT__ENDPOINT="+mock.server.URL,
+		"MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_ID=test-client",
 	)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed to start HTTP server: %v", err)

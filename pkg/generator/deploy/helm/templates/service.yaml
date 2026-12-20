@@ -11,7 +11,7 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
-    {{- if .Values.config.mgmt.enabled }}
+    {{- if .Values.mcp_config.mgmt.enabled }}
     - port: {{ .Values.service.mgmtPort }}
       targetPort: mgmt
       protocol: TCP
