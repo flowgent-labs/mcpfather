@@ -26,7 +26,7 @@
 
 ## 配置和行为
 
-- [GCP 示例](../../../pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) 提供通用查询/下载及固定 `platdev` namespace 的变体。所有工具支持按项目、区域或可用区、集群和 namespace 精确筛选；Deployment 名、Pod 名、容器名、Deployment 的 Pod 模板标签及 Pod 标签值以 `^` 开头时使用 RE2。可同时传入 `keyword` 做不区分大小写的子串搜索，以及以 `Z` 结尾的 UTC `start_time` / `end_time`。默认查询过去 60 分钟、WARNING 及以上，`limit` 默认 1,000，可覆盖。
+- [GCP 示例](../../../pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) 提供通用查询/下载及固定 `platdev` 集群的变体，后者须指定 `xxx-backend` 或 `xxx-flink-dev`。资源类型、项目、区域、集群、namespace 和最低严重程度均为枚举。Deployment、Pod 和容器名称及标签值以 `^` 开头时使用 RE2，例如 `pod_labels: {app: "^xxx-etl-abcd1234-xx"}`；不支持结构化 `type` 标签筛选。仍可同时传入 `keyword` 和以 `Z` 结尾的 UTC 时间范围。
 - [基础诊断示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml) 使用 `k8s_basic_<resource>_<action>`。Deployment、Pod 和 Service 提供 describe 与 YAML 工具；`k8s_basic_configmap_yaml` 返回完整 ConfigMap YAML。Pod 日志要求 Pod 名或 Deployment 名。DNS exec 使用配置中的探针白名单，distroless Pod 可启用默认禁用的临时容器 DNS 工具。
 - [Flink 诊断与生命周期示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml) 用 `k8s_flink_deployment_*` 指代设置了 `spec.job` 的 Application 模式 FlinkDeployment，并保留 Operator 日志诊断。基础和 Flink 模板均提供 `*_describe_for_platdev` 示例。Pod 和 Flink Operator 日志默认取过去 30 分钟、200 行。apply/delete 默认禁用，启用时需要单一 Application manifest 和受限 kubeconfig 权限。
 - 出站原生工具使用 upstream 键 `default`，命名 HTTP 节点使用 `spec.upstream`。现有 REST 请求和 MCP 客户端响应沿用原格式。

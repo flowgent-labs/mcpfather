@@ -446,17 +446,18 @@ Existing configurations can use the nested `output` mapping for explicit artifac
 
 `gcp_log_query` uses `gcloud` on the relay and returns artifact metadata with a TFS URL. Set `YOUR_GCP_PROJECT` before using it. The default query requests 1,000 entries at severity WARNING or higher from the last 60 minutes. Set `limit` to any positive integer to override the default. Set `lookback_minutes` for a different window or provide `start_time` and `end_time` as UTC timestamps in `YYYY-MM-DDTHH:MM:SSZ` format. Pass an empty `filter` to include all severities. [Example YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) · [Cloud Logging time filters](https://docs.cloud.google.com/logging/docs/view/logging-query-language#timestamp)
 
-All GCP log tools accept exact `project_id`, `location` (region or zone), `cluster_name`, and `namespace` filters. The `*_for_platdev` tools default to and only accept namespace `platdev`; use a generic tool for other namespaces. `project_id` filters the log resource, not the configured `gcloud --project` scope. GKE container logs use `resource.labels.namespace_name`. [GKE log query examples](https://docs.cloud.google.com/logging/docs/view/query-library#container-queries)
+The general GCP log tools accept `resource_type` values `k8s_container`, `bigquery_table` (BigQuery Storage API), and `cloudsql_database`. The exact filter values are `xxx-12345-platdev` for `project_id`, `europe-west2` or `us-west1` for `location`, and `platdev` for `cluster_name`. The `*_for_platdev` tools are scoped to that GKE cluster and require `namespace: xxx-backend` or `namespace: xxx-flink-dev`. `project_id` filters the log resource, not the configured `gcloud --project` scope. `location` maps to `resource.labels.region` for Cloud SQL, and GKE namespaces map to `resource.labels.namespace_name`. [Cloud Logging resource fields](https://docs.cloud.google.com/logging/docs/api/v2/resource-list) · [BigQuery audit logs](https://docs.cloud.google.com/bigquery/docs/reference/auditlogs#auditlog_format)
 
-For `deployment_name`, `pod_name`, `container_name`, `deployment_labels`, and `pod_labels`, plain values use equality and values starting with `^` use a [Cloud Logging regular expression](https://docs.cloud.google.com/logging/docs/view/logging-query-language#regular-expressions). `deployment_name` requires a Pod label named `deployment`. Both label maps match `labels."k8s-pod/<key>"`; `deployment_labels` matches labels from the Deployment's Pod template, not labels present only on the Deployment object. All selectors are combined with `AND`, together with `keyword` ([case-insensitive substring search](https://docs.cloud.google.com/logging/docs/view/building-queries)) and the UTC time bounds. Prefer the `severity` enum to a raw `filter`.
+For `deployment_name`, `pod_name`, `container_name`, `deployment_labels`, and `pod_labels`, plain values use equality and values starting with `^` use a [Cloud Logging regular expression](https://docs.cloud.google.com/logging/docs/view/logging-query-language#regular-expressions). `deployment_name` requires a Pod label named `deployment`. Both label maps match `labels."k8s-pod/<key>"` and do not accept the `type` key. `deployment_labels` matches labels from the Deployment's Pod template, not labels present only on the Deployment object. All selectors combine with `AND`, together with `keyword` ([case-insensitive substring search](https://docs.cloud.google.com/logging/docs/view/building-queries)) and UTC time bounds. Set the minimum `severity` to `DEFAULT`, `INFO`, or `WARNING` rather than using a raw `filter`.
 
 ```yaml
 # gcp_log_query (or gcp_log_download)
+resource_type: k8s_container
 project_id: "xxx-12345-platdev"
 location: "europe-west2"
 cluster_name: "platdev"
 namespace: "xxx-flink-dev"
-pod_labels: {type: "flink-native-kubernetes", app: "^xxx-etl-abcd1234-xx"}
+pod_labels: {app: "^xxx-etl-abcd1234-xx"}
 severity: DEFAULT
 keyword: "Flink job 业务关键字"
 start_time: "2026-12-20T01:00:00Z"
@@ -465,6 +466,7 @@ end_time: "2026-12-20T02:00:00Z"
 
 ```yaml
 # gcp_log_query_with_containername_for_platdev (or gcp_log_query)
+namespace: "xxx-backend"
 container_name: "^worker-"
 keyword: "connection reset"
 start_time: "2026-12-20T01:00:00Z"
