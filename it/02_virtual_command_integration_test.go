@@ -309,3 +309,61 @@ virtual_tools:
 		t.Fatalf("MCP command error: %#v", rpc)
 	}
 }
+
+func TestE2E_VirtualTool_CommandRelayInvalidParams(t *testing.T) {
+	const detail = "args[2]: invalid identifier value for --project"
+	const filter = `timestamp >= "2026-12-20T17:13:52Z" AND timestamp < "2026-12-21T17:28:27Z" AND severity>=WARNING`
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request pipeline.CommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid fixture request", http.StatusBadRequest)
+			return
+		}
+		want := []string{"logging", "read", "--project=YOUR_GCP_PROJECT", "--", filter}
+		if !reflect.DeepEqual(request.Params.Args, want) {
+			t.Errorf("relay argv = %q, want %q", request.Params.Args, want)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": request.ID,
+			"error": map[string]any{"code": -32602, "message": "invalid params", "data": detail},
+		})
+	}))
+	defer relay.Close()
+
+	cfg := fmt.Sprintf("upstream:\n  relay:\n    endpoint: %q\n", relay.URL) + commandIntegrationConfig(`
+          mode: jsonrpc2
+          upstream: relay
+          command: gcloud
+          args: [logging, read, --project=YOUR_GCP_PROJECT, --, '{{.input.filter}}']
+`)
+	project := genProject(t, "", "")
+	cleanup, baseURL := startMultiUpstreamServer(t, project, t.TempDir(), cfg)
+	defer cleanup()
+	resp, _ := mcpHTTPCall(t, baseURL, "tools/call", map[string]any{
+		"name": "command_test", "arguments": map[string]any{"filter": filter},
+	})
+	defer resp.Body.Close()
+	var rpc struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			StructuredContent struct {
+				Error pipeline.CommandError `json:"error"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rpc); err != nil {
+		t.Fatal(err)
+	}
+	commandErr := rpc.Result.StructuredContent.Error
+	if !rpc.Result.IsError || commandErr.Code != -32602 || commandErr.Data.ExitCode != -1 ||
+		commandErr.Data.Reason != "invalid_params" || commandErr.Data.Detail != detail {
+		t.Fatalf("expected the Relay validation error, got %+v", rpc.Result)
+	}
+	if len(rpc.Result.Content) != 1 || !strings.Contains(rpc.Result.Content[0].Text, detail) {
+		t.Fatalf("MCP text content missing validation detail: %+v", rpc.Result.Content)
+	}
+}

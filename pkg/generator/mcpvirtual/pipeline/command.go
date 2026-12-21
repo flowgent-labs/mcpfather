@@ -317,11 +317,30 @@ type CommandError struct {
 	Data    CommandErrorData `json:"data"`
 }
 
-func (e *CommandError) Error() string { return e.Message }
+func (e *CommandError) Error() string {
+	if e.Data.Detail != "" {
+		return e.Message + ": " + e.Data.Detail
+	}
+	return e.Message
+}
 
 type CommandErrorData struct {
 	ExitCode int    `json:"exit_code"`
 	Stdout   string `json:"stdout"`
 	Stderr   string `json:"stderr"`
 	Reason   string `json:"reason"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+func (d *CommandErrorData) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var detail string
+		if err := json.Unmarshal(data, &detail); err != nil {
+			return err
+		}
+		*d = CommandErrorData{ExitCode: -1, Detail: detail}
+		return nil
+	}
+	type structuredData CommandErrorData
+	return json.Unmarshal(data, (*structuredData)(d))
 }
