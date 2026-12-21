@@ -76,28 +76,34 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 	cases := []logCase{
 		{"defaults", nil, 1000, "", ""},
 		{"workload and absolute range", map[string]any{
-			"pod_name": "api-55db-abcde", "deployment_name": "api", "namespace": "workloads",
+			"pod_name": "api-55db-abcde", "deployment_name": "api", "namespace": "xxx-backend",
 			"start_time": "2026-12-20T01:00:00Z", "end_time": "2026-12-20T02:00:00Z",
 			"filter": "severity=ERROR OR severity=WARNING", "limit": 1500,
-		}, 1500, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "k8s_container" AND resource.labels.pod_name = "api-55db-abcde" AND labels."k8s-pod/deployment" = "api" AND resource.labels.namespace_name = "workloads" AND (severity=ERROR OR severity=WARNING)`, ""},
+		}, 1500, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "k8s_container" AND resource.labels.pod_name = "api-55db-abcde" AND labels."k8s-pod/deployment" = "api" AND resource.labels.namespace_name = "xxx-backend" AND (severity=ERROR OR severity=WARNING)`, ""},
 		{"custom lookback without severity", map[string]any{
 			"end_time": "2026-12-20T02:00:00Z", "lookback_minutes": 15, "filter": "",
 		}, 1000, `timestamp >= "2026-12-20T01:45:00Z" AND timestamp < "2026-12-20T02:00:00Z"`, ""},
 		{"severity enum", map[string]any{
-			"end_time": "2026-12-20T02:00:00Z", "severity": "ERROR",
-		}, 1000, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND (severity>=ERROR)`, ""},
+			"end_time": "2026-12-20T02:00:00Z", "severity": "INFO",
+		}, 1000, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND (severity>=INFO)`, ""},
+		{"BigQuery Storage logs", map[string]any{
+			"end_time": "2026-12-20T02:00:00Z", "resource_type": "bigquery_table", "project_id": "xxx-12345-platdev",
+		}, 1000, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "bigquery_table" AND resource.labels.project_id = "xxx-12345-platdev" AND (severity>=WARNING)`, ""},
+		{"Cloud SQL region", map[string]any{
+			"end_time": "2026-12-20T02:00:00Z", "resource_type": "cloudsql_database", "location": "us-west1",
+		}, 1000, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "cloudsql_database" AND resource.labels.region = "us-west1" AND (severity>=WARNING)`, ""},
 		{"Flink workload with exact scope and fuzzy labels", map[string]any{
 			"start_time": "2026-12-20T01:00:00Z", "end_time": "2026-12-20T02:00:00Z",
-			"project_id": "xxx-12345-platdev", "location": "europe-west2", "cluster_name": "platdev", "namespace": "xxx-flink-dev",
+			"resource_type": "k8s_container", "project_id": "xxx-12345-platdev", "location": "europe-west2", "cluster_name": "platdev", "namespace": "xxx-flink-dev",
 			"pod_name": "^xxx-etl-", "deployment_name": "^xxx-etl-", "container_name": "^flink-",
 			"deployment_labels": map[string]any{"app": "^xxx-etl-abcd1234-xx"},
-			"pod_labels":        map[string]any{"type": "flink-native-kubernetes", "job-name": `^daily\.v[12]-`},
+			"pod_labels":        map[string]any{"job-name": `^daily\.v[12]-`},
 			"keyword":           `Flink job "关键字"`,
 			"severity":          "DEFAULT",
 		}, 1000, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z"` +
 			` AND resource.type = "k8s_container" AND resource.labels.project_id = "xxx-12345-platdev" AND resource.labels.location = "europe-west2" AND resource.labels.cluster_name = "platdev"` +
 			` AND resource.labels.pod_name =~ "^xxx-etl-" AND labels."k8s-pod/deployment" =~ "^xxx-etl-" AND resource.labels.namespace_name = "xxx-flink-dev" AND resource.labels.container_name =~ "^flink-"` +
-			` AND labels."k8s-pod/app" =~ "^xxx-etl-abcd1234-xx" AND labels."k8s-pod/job-name" =~ "^daily\\.v[12]-" AND labels."k8s-pod/type" = "flink-native-kubernetes" AND "Flink job \"关键字\"" AND (severity>=DEFAULT)`, ""},
+			` AND labels."k8s-pod/app" =~ "^xxx-etl-abcd1234-xx" AND labels."k8s-pod/job-name" =~ "^daily\\.v[12]-" AND "Flink job \"关键字\"" AND (severity>=DEFAULT)`, ""},
 	}
 	for _, action := range []string{"query", "download"} {
 		for _, selector := range []struct {
@@ -111,22 +117,21 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 			input := map[string]any{
 				selector.property: selector.value, "keyword": "deadline exceeded",
 				"start_time": "2026-12-20T01:00:00Z", "end_time": "2026-12-20T02:00:00Z",
-				"cluster_name": "gke-platdev", "deployment_name": "^api-",
+				"namespace": "xxx-backend", "deployment_name": "^api-",
 				"deployment_labels": map[string]any{"release": "^stable-"},
 			}
 			workload := selector.clauses + ` AND labels."k8s-pod/release" =~ "^stable-"`
 			if selector.property == "pod_labels" {
-				input["namespace"] = "platdev"
 				input["container_name"] = "^api-worker"
 				workload = `resource.labels.container_name =~ "^api-worker" AND labels."k8s-pod/release" =~ "^stable-" AND ` + selector.clauses
 			} else {
-				input["pod_labels"] = map[string]any{"type": "worker"}
-				workload += ` AND labels."k8s-pod/type" = "worker"`
+				input["pod_labels"] = map[string]any{"role": "worker"}
+				workload += ` AND labels."k8s-pod/role" = "worker"`
 			}
 			cases = append(cases, logCase{
 				name: name, tool: name, limit: 1000, input: input,
 				filter: `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "k8s_container"` +
-					` AND resource.labels.cluster_name = "gke-platdev" AND labels."k8s-pod/deployment" =~ "^api-" AND resource.labels.namespace_name = "platdev" AND ` + workload + ` AND "deadline exceeded" AND (severity>=WARNING)`,
+					` AND resource.labels.cluster_name = "platdev" AND labels."k8s-pod/deployment" =~ "^api-" AND resource.labels.namespace_name = "xxx-backend" AND ` + workload + ` AND "deadline exceeded" AND (severity>=WARNING)`,
 			})
 		}
 	}
@@ -197,6 +202,10 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 		{"cluster_name": "^plat"},
 		{"namespace": "^flink"},
 		{"project_id": "--project=other"},
+		{"project_id": "another-project"},
+		{"location": "europe-west2-a"},
+		{"resource_type": "global"},
+		{"resource_type": "bigquery_table", "namespace": "xxx-backend"},
 		{"start_time": "yesterday"},
 		{"start_time": "2026-12-20T09:00:00"},
 		{"end_time": "2026-12-20T10:00:00+08:00"},
@@ -206,8 +215,11 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 		{"limit": 1.5},
 		{"container_name": "^api\nworker"},
 		{"pod_labels": map[string]any{"app": "^"}},
+		{"pod_labels": map[string]any{"type": "flink-native-kubernetes"}},
+		{"deployment_labels": map[string]any{"type": "flink-native-kubernetes"}},
 		{"keyword": "first\nsecond"},
 		{"severity": "unsupported"},
+		{"severity": "WARNNING"},
 		{"filter": "-unexpected"},
 	} {
 		if _, err := query.Handler(invalidQueryContext, args); err == nil {
@@ -215,7 +227,7 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"gcp_log_query_with_podlabels_for_platdev", "gcp_log_download_with_containername_for_platdev"} {
-		if _, err := byName[name].Handler(invalidQueryContext, nil); err == nil {
+		if _, err := byName[name].Handler(invalidQueryContext, map[string]any{"namespace": "xxx-backend"}); err == nil {
 			t.Errorf("%s accepted a missing selector", name)
 		}
 	}

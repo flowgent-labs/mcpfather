@@ -19,7 +19,7 @@ native_tools: {} # Set expose to select native tools.
 
 virtual_tools:
   - name: gcp_log_query
-    description: Query Cloud Logging by UTC time range, optional GKE workload filters, and a keyword; return a TFS artifact address.
+    description: Query Cloud Logging by UTC time range, optional resource and workload filters, and a keyword; return a TFS artifact address.
     input_schema: &gcp_log_input
       type: object
       properties:
@@ -36,32 +36,32 @@ virtual_tools:
             pattern: *utc_time
           lookback_minutes: {type: integer, minimum: 1, default: 60}
           limit: {type: integer, minimum: 1, default: 1000}
-          severity: {type: string, enum: [DEFAULT, DEBUG, INFO, NOTICE, WARNING, ERROR, CRITICAL, ALERT, EMERGENCY], default: WARNING}
+          severity: {type: string, enum: [DEFAULT, INFO, WARNING], default: WARNING}
           keyword:
             type: string
             description: Literal case-insensitive substring to find in any log field, like a quoted search in Logs Explorer.
             pattern: '^[^-\x00-\x1f][^\x00-\x1f]*$'
             maxLength: 512
+          resource_type:
+            type: string
+            description: Monitored resource type. Defaults to k8s_container when a Kubernetes filter is supplied.
+            enum: [k8s_container, bigquery_table, cloudsql_database]
           project_id:
             type: string
-            description: Exact GKE resource project ID. Does not change the configured gcloud project.
-            maxLength: 253
-            pattern: '^(?:[a-z0-9][a-z0-9.-]*:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+            description: Resource project ID. Does not change the configured gcloud project.
+            enum: [xxx-12345-platdev]
           location:
             type: string
-            description: Exact GKE region or zone, such as europe-west2 or europe-west2-a.
-            maxLength: 63
-            pattern: &dns_label '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+            description: Resource location, or region for Cloud SQL.
+            enum: [europe-west2, us-west1]
           cluster_name:
             type: string
-            description: Exact GKE cluster name.
-            maxLength: 63
-            pattern: *dns_label
-          namespace:
+            description: GKE cluster name.
+            enum: &gke_clusters [platdev]
+          namespace: &gke_namespace
             type: string
-            description: Exact Kubernetes namespace. Omit to search all namespaces.
-            maxLength: 63
-            pattern: *dns_label
+            description: Kubernetes namespace. Omit in the generic tools to search all namespaces.
+            enum: [xxx-backend, xxx-flink-dev]
           pod_name:
             type: string
             description: Exact GKE Pod name or a RE2 pattern starting with ^. Omit to match any Pod.
@@ -78,13 +78,17 @@ virtual_tools:
             type: string
             description: Exact GKE container name or a RE2 pattern starting with ^.
             oneOf:
-              - {maxLength: 63, pattern: *dns_label}
+              - {maxLength: 63, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'}
               - *prefix_regex
           pod_labels: &pod_labels
             type: object
             description: Pod label key/value pairs. Each value is exact or a RE2 pattern starting with ^. All pairs must match.
+            examples: [{app: "^xxx-etl-abcd1234-xx"}]
             minProperties: 1
-            propertyNames: {maxLength: 317, pattern: '^([a-z0-9]([a-z0-9.-]*[a-z0-9])?/)?[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$'}
+            propertyNames:
+              maxLength: 317
+              pattern: '^([a-z0-9]([a-z0-9.-]*[a-z0-9])?/)?[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$'
+              not: {const: type}
             additionalProperties:
               type: string
               oneOf:
@@ -113,9 +117,14 @@ virtual_tools:
             ((.end_time | timestamp) // (now | floor)) as $end
             | ((.start_time | timestamp) // ($end - .lookback_minutes * 60)) as $start
             | if $start >= $end then error("start_time must be before end_time") else . end
+            | (.cluster_name or .namespace or .pod_name or .deployment_name or .container_name or .deployment_labels or .pod_labels) as $kubernetes
+            | (.resource_type // (if $kubernetes then "k8s_container" else null end)) as $resource_type
+            | if $kubernetes and $resource_type != "k8s_container"
+              then error("Kubernetes filters require resource_type k8s_container") else . end
             | [
+                clause("resource.type"; $resource_type),
                 clause("resource.labels.project_id"; .project_id),
-                clause("resource.labels.location"; .location),
+                clause((if $resource_type == "cloudsql_database" then "resource.labels.region" else "resource.labels.location" end); .location),
                 clause("resource.labels.cluster_name"; .cluster_name),
                 clause("resource.labels.pod_name"; .pod_name),
                 clause("labels.\"k8s-pod/deployment\""; .deployment_name),
@@ -127,8 +136,7 @@ virtual_tools:
                 limit,
                 conditions: ([
                   ($start | todateiso8601 | @json),
-                  "timestamp < " + ($end | todateiso8601 | @json),
-                  (select($workload | length > 0) | "resource.type = \"k8s_container\"")
+                  "timestamp < " + ($end | todateiso8601 | @json)
                 ] + $workload + [
                   (.keyword | select(. != null) | @json),
                   (.filter // ("severity>=" + .severity) | select(. != "") | "(" + . + ")")
@@ -176,31 +184,33 @@ virtual_tools:
           expr: '"Please read this result file: " + .'
 
   - name: gcp_log_query_with_podlabels_for_platdev
-    description: Query platdev container logs matching all supplied Pod labels.
+    description: Query container logs in a selected namespace of the platdev GKE cluster, matching all supplied Pod labels.
     input_schema: &gcp_pod_labels_input
       type: object
-      required: [pod_labels]
+      required: [namespace, pod_labels]
       properties: &platdev_log_options
         <<: *gcp_log_options
-        namespace: {type: string, enum: [platdev], default: platdev}
+        resource_type: {type: string, enum: [k8s_container], default: k8s_container}
+        cluster_name: {type: string, enum: *gke_clusters, default: platdev}
+        namespace: {<<: *gke_namespace, description: Namespace in the platdev GKE cluster.}
       additionalProperties: false
     pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_query]
 
   - name: gcp_log_download_with_podlabels_for_platdev
-    description: Download platdev container logs matching all supplied Pod labels.
+    description: Download container logs from a selected namespace of the platdev GKE cluster, matching all supplied Pod labels.
     input_schema: *gcp_pod_labels_input
     pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_download]
 
   - name: gcp_log_query_with_containername_for_platdev
-    description: Query platdev logs by exact container name or RE2 prefix pattern.
+    description: Query container logs in a selected namespace of the platdev GKE cluster by exact name or RE2 prefix pattern.
     input_schema: &gcp_container_name_input
       type: object
-      required: [container_name]
+      required: [namespace, container_name]
       properties: *platdev_log_options
       additionalProperties: false
     pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_query]
 
   - name: gcp_log_download_with_containername_for_platdev
-    description: Download platdev logs by exact container name or RE2 prefix pattern.
+    description: Download container logs from a selected namespace of the platdev GKE cluster by exact name or RE2 prefix pattern.
     input_schema: *gcp_container_name_input
     pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_download]
