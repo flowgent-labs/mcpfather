@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
@@ -24,32 +23,25 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 		return nil, err
 	}
 	id := rand.Text()
-	args := make([]string, len(spec.Args))
-	for i, template := range spec.Args {
-		arg, err := pipeline.ExpandCommandTemplate(template, func(name string) (string, error) {
-			if name == "request_id" {
-				return id, nil
-			}
-			value, err := rctx.ResolvePath("$" + name)
-			if err != nil {
-				return "", err
-			}
-			switch value := value.(type) {
-			case string:
-				return value, nil
-			case bool, int, int64, float64, json.Number:
-				return fmt.Sprint(value), nil
-			default:
-				return "", fmt.Errorf("template variable %q must be a string, boolean or number", name)
-			}
-		})
+	args, err := pipeline.RenderCommandArgs(spec.Args, func(name string) (string, error) {
+		if name == "request_id" {
+			return id, nil
+		}
+		value, err := rctx.ResolvePath("$" + name)
 		if err != nil {
-			return nil, fmt.Errorf("spec.args[%d]: %w", i, err)
+			return "", err
 		}
-		if strings.ContainsRune(arg, 0) {
-			return nil, fmt.Errorf("spec.args[%d] contains a NUL byte", i)
+		switch value := value.(type) {
+		case string:
+			return value, nil
+		case bool, int, int64, float64, json.Number:
+			return fmt.Sprint(value), nil
+		default:
+			return "", fmt.Errorf("template variable %q must be a string, boolean or number", name)
 		}
-		args[i] = arg
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	var path, localName string

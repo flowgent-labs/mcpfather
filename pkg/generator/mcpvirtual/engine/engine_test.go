@@ -14,6 +14,32 @@ type mockRegistry struct {
 	results map[string]string
 }
 
+func TestCommandInputSchemaConstraints(t *testing.T) {
+	validator, err := compileCommandInputSchema(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"namespace": map[string]any{"type": "string", "pattern": `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, "maxLength": 63},
+			"severity":  map[string]any{"type": "string", "enum": []any{"WARNING", "ERROR"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validator.Validate(map[string]any{"namespace": "plat-dev", "severity": "ERROR"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []map[string]any{
+		{"namespace": "bad/namespace"},
+		{"namespace": strings.Repeat("a", 64)},
+		{"severity": "unknown"},
+		{"undeclared": "value"},
+	} {
+		if err := validator.Validate(input); err == nil {
+			t.Errorf("schema accepted invalid input: %v", input)
+		}
+	}
+}
+
 type rejectingHTTPClient struct {
 	pool   string
 	retry  string

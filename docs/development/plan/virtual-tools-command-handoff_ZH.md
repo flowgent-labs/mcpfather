@@ -26,12 +26,14 @@
 
 ## 配置和行为
 
-- [GCP 示例](../../../pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) 提供 `gcp_log_query` 和 `gcp_log_download`。两者共享 Pod、Deployment、namespace、UTC 起止时间、回溯分钟数和结果条数设置。默认查询过去 60 分钟、WARNING 及以上、最多 1,000 条。按 Deployment 筛选依赖 Pod 模板的 `deployment` 标签。
-- [基础诊断示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml) 使用 `k8s_basic_`。Deployment、Pod 和 Service 分别提供 describe 与 YAML 工具。Pod 日志要求 Pod 名或 Deployment 名。DNS exec 使用配置中的探针白名单，distroless Pod 可启用默认禁用的临时容器 DNS 工具。
-- [Flink 诊断与生命周期示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml) 使用 `k8s_flink_`，包含 FlinkDeployment、FlinkSessionJob 和 Operator 日志诊断。两份示例均独立显示 `namespace` 入参。Pod 和 Flink Operator 日志默认取过去 30 分钟、200 行。apply/delete 默认禁用，使用固定 manifest 和受限 namespace，启用时所配置的 kubeconfig 需要相应写权限。
+- [GCP 示例](../../../pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml) 提供通用查询/下载及固定 `platdev` namespace 的变体。所有工具支持按项目、区域或可用区、集群和 namespace 精确筛选；Deployment 名、Pod 名、容器名、Deployment 的 Pod 模板标签及 Pod 标签值以 `^` 开头时使用 RE2。可同时传入 `keyword` 做不区分大小写的子串搜索，以及以 `Z` 结尾的 UTC `start_time` / `end_time`。默认查询过去 60 分钟、WARNING 及以上，`limit` 默认 1,000，可覆盖。
+- [基础诊断示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml) 使用 `k8s_basic_<resource>_<action>`。Deployment、Pod 和 Service 提供 describe 与 YAML 工具；`k8s_basic_configmap_yaml` 返回完整 ConfigMap YAML。Pod 日志要求 Pod 名或 Deployment 名。DNS exec 使用配置中的探针白名单，distroless Pod 可启用默认禁用的临时容器 DNS 工具。
+- [Flink 诊断与生命周期示例](../../../pkg/generator/skills/virtual-tool-creator/resources/k8s-flink-diagnosis-example-config.yaml) 用 `k8s_flink_deployment_*` 指代设置了 `spec.job` 的 Application 模式 FlinkDeployment，并保留 Operator 日志诊断。基础和 Flink 模板均提供 `*_describe_for_platdev` 示例。Pod 和 Flink Operator 日志默认取过去 30 分钟、200 行。apply/delete 默认禁用，启用时需要单一 Application manifest 和受限 kubeconfig 权限。
 - 出站原生工具使用 upstream 键 `default`，命名 HTTP 节点使用 `spec.upstream`。现有 REST 请求和 MCP 客户端响应沿用原格式。
 
 GCP、Kubernetes 基础诊断和 Flink 示例均通过 `spec.upstream` 选择 `mcp-relay-proxy`，relay 地址配置在 `upstream.mcp-relay-proxy.endpoint`。示例默认地址是 `http://127.0.0.1:8080/`。Kubernetes CLI、kubeconfig 与 Flink manifest 位于 relay 执行端。`KUBECONFIG` 示例统一使用 `$HOME/.kube/config.gke.myproject_automation`。Relay Server 逐项展开 `env` 的值，与启动环境中带 `MCP_RELAY_COMMAND_ENV_` 前缀的值匹配后注入。部署 GCP 工具时替换 `YOUR_GCP_PROJECT` 并启用 `server.tfs.enabled`。嵌入式调用方可省略 `spec.upstream` 并通过 `engine.RegisterCommandTransport` 提供自定义 transport。
+
+可用 `MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT` 覆盖这个命名 endpoint，无需修改 `default`。分段使用双下划线，命名段内的连字符转为单下划线。`args` 只插值，不生成 flag；两端均在执行前校验，Relay 不展开 `args` 内的环境变量。使用 GCP 模板时需在 Relay Server 显式启用 `server.command.allow_gcloud_logging_read`。
 
 两种 GCP 工具都使用 `spec.output_mode: file`。Relay 使用默认产物路径和大小上限，proxy 通过 `artifact.vm_path` 返回源文件路径。MCPFather 保留源文件并将副本写到 `tfs/download/<工具名>/<请求 ID>_<时间戳>.<原后缀>`。原生 HTTP 下载使用同一命名规则。查询工具返回含 TFS 地址的产物元数据，下载工具返回 `Please read this result file: <TFS 地址>`。HTTP 地址的路径与文件的 TFS 相对路径一致，并带有一次性下载凭证。地址优先使用 `server.tfs.base_uri`，未配置时从入站 HTTP 请求推导，CLI 调用则返回本地文件 URI。
 

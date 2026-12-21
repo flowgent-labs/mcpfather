@@ -303,6 +303,11 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 	props["upstream"] = Schema{"type": "string", "pattern": pipeline.CommandUpstreamPattern}
 	props["parse"] = Schema{"type": "string", "enum": []string{"json", "text"}, "default": "text"}
 	props["command"] = Schema{"type": "string", "pattern": `^[^$]+$`, "minLength": 1}
+	props["args"] = Schema{
+		"type":        "array",
+		"description": "Literal argv with static flags and subcommands; templates may supply values only. Runtime validates 4096 bytes per argument and 16384 bytes total without rewriting values.",
+		"items":       Schema{"type": "string", "maxLength": pipeline.CommandArgMaxBytes, "pattern": `^[^\x00-\x1f]*$`},
+	}
 	props["timeout"] = Schema{"type": "string", "default": "60s", "minLength": 1}
 	props["output_mode"] = Schema{"type": "string", "enum": []string{"inline", "file"}}
 	name := "CommandOutput"
