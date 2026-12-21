@@ -6,6 +6,7 @@ import (
 
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/config"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // ToolRegistry provides access to native MCP tools for the virtual tool engine.
@@ -68,7 +69,15 @@ func (e *Engine) buildTool(at config.VirtualToolConfig) (VirtualToolEntry, error
 		}
 	}
 
-	handler := e.buildHandler(at)
+	var inputValidator *jsonschema.Schema
+	if containsCommand(at.Pipeline) {
+		var err error
+		inputValidator, err = compileCommandInputSchema(at.InputSchema)
+		if err != nil {
+			return VirtualToolEntry{}, fmt.Errorf("command input_schema: %w", err)
+		}
+	}
+	handler := e.buildHandler(at, inputValidator)
 
 	return VirtualToolEntry{
 		Name:        at.Name,
@@ -79,12 +88,17 @@ func (e *Engine) buildTool(at config.VirtualToolConfig) (VirtualToolEntry, error
 	}, nil
 }
 
-func (e *Engine) buildHandler(at config.VirtualToolConfig) func(ctx context.Context, args map[string]interface{}) (*pipeline.CallToolResult, error) {
+func (e *Engine) buildHandler(at config.VirtualToolConfig, inputValidator *jsonschema.Schema) func(ctx context.Context, args map[string]interface{}) (*pipeline.CallToolResult, error) {
 	return func(ctx context.Context, args map[string]interface{}) (*pipeline.CallToolResult, error) {
 		if args == nil {
 			args = make(map[string]interface{})
 		}
 		applyDefaults(at.InputSchema, args)
+		if inputValidator != nil {
+			if err := inputValidator.Validate(args); err != nil {
+				return nil, fmt.Errorf("command input_schema: %w", err)
+			}
+		}
 		executor := NewExecutor(e.registry, e.httpClient)
 		return executor.Execute(ctx, at.Pipeline, args)
 	}

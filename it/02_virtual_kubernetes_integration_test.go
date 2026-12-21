@@ -37,8 +37,16 @@ var fixtureRelayVariable = regexp.MustCompile(`\$\$|\$\{[A-Za-z_][A-Za-z0-9_]*\}
 
 func kubernetesFixtureOutput(args []string) json.RawMessage {
 	switch {
+	case slices.Contains(args, "--dry-run=client"):
+		return json.RawMessage(`{"apiVersion":"flink.apache.org/v1beta1","kind":"FlinkDeployment","metadata":{"name":"stream.v2","namespace":"flink"},"spec":{"job":{"state":"running"}}}`)
+	case slices.Contains(args, "--field-selector=metadata.name=session"):
+		return json.RawMessage(`{"items":[{"metadata":{"name":"session"},"spec":{}}]}`)
+	case slices.Contains(args, "--field-selector=metadata.name=stream.v2"):
+		return json.RawMessage(`{"items":[{"metadata":{"name":"stream.v2"},"spec":{"job":{"state":"running"}}}]}`)
+	case slices.Contains(args, "flinkdeployments.flink.apache.org"):
+		return json.RawMessage(`{"items":[{"metadata":{"name":"session"},"spec":{}},{"metadata":{"name":"stream.v2","namespace":"flink"},"spec":{"job":{"state":"running"}},"status":{"jobStatus":{"state":"RUNNING"},"lifecycleState":"STABLE"}}]}`)
 	case slices.Contains(args, "configmap/settings"):
-		return json.RawMessage(`{"metadata":{"name":"settings","resourceVersion":"42"},"data":{"logging":"mock-private-value"},"binaryData":{"bundle":"AA=="}}`)
+		return json.RawMessage(`"kind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  logging: debug\n"`)
 	case slices.Contains(args, "service/api"):
 		return json.RawMessage(`{"metadata":{"name":"api"}}`)
 	case slices.Contains(args, "endpointslices.discovery.k8s.io"):
@@ -137,8 +145,8 @@ func loadKubernetesDiagnostics(t *testing.T) *config.Config {
 	basic.VirtualTools = append(basic.VirtualTools, flink.VirtualTools...)
 	for _, tool := range basic.VirtualTools {
 		properties, _ := tool.InputSchema["properties"].(map[string]any)
-		if properties["namespace"] == nil {
-			t.Fatalf("namespace is missing from the input schema of %s", tool.Name)
+		if scoped := strings.Contains(tool.Name, "_for_"); (properties["namespace"] == nil) != scoped {
+			t.Fatalf("unexpected namespace input for %s (scoped: %v)", tool.Name, scoped)
 		}
 	}
 	return basic
@@ -246,48 +254,57 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 	probe := func(args ...string) kubernetesInvocation {
 		return kube("workloads", append([]string{"exec", "pod/mcp-diagnostics-0", "--container=diagnostics", "--pod-running-timeout=5s", "--"}, args...)...)
 	}
+	flinkDescribe := func(namespace string) []kubernetesInvocation {
+		return []kubernetesInvocation{
+			kube(namespace, "get", "flinkdeployments.flink.apache.org", "--field-selector=metadata.name=stream.v2", "-o", "json"),
+			kube(namespace, "describe", "flinkdeployments.flink.apache.org/stream.v2"),
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		input map[string]any
 		want  []kubernetesInvocation
 	}{
-		{"k8s_basic_list_deployments", nil, []kubernetesInvocation{kube("workloads", "get", "deployments.apps", "-o", "wide")}},
-		{"k8s_basic_list_statefulsets", nil, []kubernetesInvocation{kube("workloads", "get", "statefulsets.apps", "-o", "wide")}},
-		{"k8s_basic_list_pods", map[string]any{"namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "pods", "-o", "wide")}},
-		{"k8s_basic_describe_deployment", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "describe", "deployments.apps/api")}},
-		{"k8s_basic_get_deployment_yaml", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "get", "deployments.apps/api", "-o", "yaml")}},
-		{"k8s_basic_describe_pod", map[string]any{"name": "pod-1", "namespace": "flink"}, []kubernetesInvocation{kube("flink", "describe", "pod/pod-1")}},
-		{"k8s_basic_get_pod_yaml", map[string]any{"name": "pod-1"}, []kubernetesInvocation{kube("workloads", "get", "pod/pod-1", "-o", "yaml")}},
-		{"k8s_basic_describe_service", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "describe", "service/api")}},
-		{"k8s_basic_get_service_yaml", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "get", "service/api", "-o", "yaml")}},
+		{"k8s_basic_deployment_list", nil, []kubernetesInvocation{kube("workloads", "get", "deployments.apps", "-o", "wide")}},
+		{"k8s_basic_statefulset_list", nil, []kubernetesInvocation{kube("workloads", "get", "statefulsets.apps", "-o", "wide")}},
+		{"k8s_basic_pod_list", map[string]any{"namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "pods", "-o", "wide")}},
+		{"k8s_basic_deployment_describe", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "describe", "deployments.apps/api")}},
+		{"k8s_basic_deployment_describe_for_platdev", map[string]any{"name": "api"}, []kubernetesInvocation{kube("platdev", "describe", "deployments.apps/api")}},
+		{"k8s_basic_deployment_yaml", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "get", "deployments.apps/api", "-o", "yaml")}},
+		{"k8s_basic_pod_describe", map[string]any{"name": "pod-1", "namespace": "flink"}, []kubernetesInvocation{kube("flink", "describe", "pod/pod-1")}},
+		{"k8s_basic_pod_yaml", map[string]any{"name": "pod-1"}, []kubernetesInvocation{kube("workloads", "get", "pod/pod-1", "-o", "yaml")}},
+		{"k8s_basic_service_describe", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "describe", "service/api")}},
+		{"k8s_basic_service_yaml", map[string]any{"name": "api"}, []kubernetesInvocation{kube("workloads", "get", "service/api", "-o", "yaml")}},
 		{"k8s_basic_pod_logs", map[string]any{"namespace": "flink", "pod": "stream-jobmanager-0", "container": "flink-main-container", "previous": true}, []kubernetesInvocation{
-			kube("flink", "logs", "pod/stream-jobmanager-0", "--container=flink-main-container", "--previous=true", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
+			kube("flink", "logs", "pod/stream-jobmanager-0", "--container=flink-main-container", "--previous=true", "--since=30m", "--since-time=", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
 		}},
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1"}, []kubernetesInvocation{
-			kube("workloads", "logs", "pod/pod-1", "--container=", "--previous=false", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
+			kube("workloads", "logs", "pod/pod-1", "--container=", "--previous=false", "--since=30m", "--since-time=", "--tail=200", "--limit-bytes=1048576", "--timestamps=true"),
 		}},
 		{"k8s_basic_pod_logs", map[string]any{"deployment": "api", "start_time": "2026-12-20T01:02:03Z", "tail_lines": 40}, []kubernetesInvocation{
-			kube("workloads", "logs", "deployment/api", "--container=", "--previous=false", "--since-time=2026-12-20T01:02:03Z", "--tail=40", "--limit-bytes=1048576", "--timestamps=true"),
+			kube("workloads", "logs", "deployment/api", "--container=", "--previous=false", "--since=0s", "--since-time=2026-12-20T01:02:03Z", "--tail=40", "--limit-bytes=1048576", "--timestamps=true"),
 		}},
-		{"k8s_basic_recent_events", map[string]any{"namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "events", "--sort-by=.metadata.creationTimestamp")}},
-		{"k8s_basic_ingresses", nil, []kubernetesInvocation{kube("workloads", "get", "ingresses.networking.k8s.io", "-o", "wide")}},
-		{"k8s_basic_describe_ingress", map[string]any{"name": "api.main"}, []kubernetesInvocation{kube("workloads", "describe", "ingresses.networking.k8s.io/api.main")}},
+		{"k8s_basic_event_list", map[string]any{"namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "events", "--sort-by=.metadata.creationTimestamp")}},
+		{"k8s_basic_ingress_list", nil, []kubernetesInvocation{kube("workloads", "get", "ingresses.networking.k8s.io", "-o", "wide")}},
+		{"k8s_basic_ingress_describe", map[string]any{"name": "api.main"}, []kubernetesInvocation{kube("workloads", "describe", "ingresses.networking.k8s.io/api.main")}},
 		{"k8s_basic_service_endpoints", map[string]any{"name": "api", "namespace": "flink"}, []kubernetesInvocation{
 			kube("flink", "get", "service/api", "-o", "json"),
 			kube("flink", "get", "endpointslices.discovery.k8s.io", "--selector=kubernetes.io/service-name=api", "-o", "json"),
 		}},
-		{"k8s_basic_configmap_keys", map[string]any{"name": "settings", "namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "configmap/settings", "-o", "json")}},
+		{"k8s_basic_configmap_yaml", map[string]any{"name": "settings", "namespace": "flink"}, []kubernetesInvocation{kube("flink", "get", "configmap/settings", "-o", "yaml")}},
 		{"k8s_basic_dns_lookup", map[string]any{"name": "api", "namespace": "flink", "probe_pod": "mcp-diagnostics-0"}, []kubernetesInvocation{probe("nslookup", "api.flink.svc.cluster.local.")}},
 		{"k8s_basic_dns_resolver_config", map[string]any{"namespace": "workloads", "probe_container": "diagnostics"}, []kubernetesInvocation{probe("cat", "/etc/resolv.conf")}},
-		{"k8s_basic_gateway_routes", nil, []kubernetesInvocation{kube("workloads", "get", "gateways.gateway.networking.k8s.io,httproutes.gateway.networking.k8s.io", "-o", "wide")}},
-		{"k8s_basic_envoy_proxy_routes", map[string]any{"pod": "envoy-proxy-example-0"}, []kubernetesInvocation{{
+		{"k8s_basic_gateway_list", nil, []kubernetesInvocation{kube("workloads", "get", "gateways.gateway.networking.k8s.io", "-o", "wide")}},
+		{"k8s_basic_httproute_list", nil, []kubernetesInvocation{kube("workloads", "get", "httproutes.gateway.networking.k8s.io", "-o", "wide")}},
+		{"k8s_basic_envoyproxy_routes", map[string]any{"pod": "envoy-proxy-example-0"}, []kubernetesInvocation{{
 			Args: []string{"egctl", "config", "envoy-proxy", "route", "--namespace=envoy-gateway-system", "envoy-proxy-example-0"},
 		}}},
-		{"k8s_flink_list_deployments_and_session_jobs", nil, []kubernetesInvocation{kube("flink", "get", "flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org", "-o", "wide")}},
-		{"k8s_flink_describe_deployment", map[string]any{"name": "stream.v2"}, []kubernetesInvocation{kube("flink", "describe", "flinkdeployments.flink.apache.org/stream.v2")}},
-		{"k8s_flink_operator_logs", nil, []kubernetesInvocation{kube("flink-operator", "logs", "deployment/flink-kubernetes-operator", "--since=30m", "--tail=200", "--limit-bytes=1048576", "--timestamps=true")}},
-		{"k8s_flink_operator_logs", map[string]any{"namespace": "flink", "deployment": "custom-operator", "lookback_minutes": 90, "limit_bytes": 4096, "timestamps": false}, []kubernetesInvocation{
-			kube("flink", "logs", "deployment/custom-operator", "--since=90m", "--tail=200", "--limit-bytes=4096", "--timestamps=false"),
+		{"k8s_flink_deployment_list", nil, []kubernetesInvocation{kube("flink", "get", "flinkdeployments.flink.apache.org", "-o", "json")}},
+		{"k8s_flink_deployment_describe", map[string]any{"name": "stream.v2"}, flinkDescribe("flink")},
+		{"k8s_flink_deployment_describe_for_platdev", map[string]any{"name": "stream.v2"}, flinkDescribe("platdev")},
+		{"k8s_flink_deployment_logs", nil, []kubernetesInvocation{kube("flink-operator", "logs", "deployment/flink-kubernetes-operator", "--since=30m", "--since-time=", "--tail=200", "--limit-bytes=1048576", "--timestamps=true")}},
+		{"k8s_flink_deployment_logs", map[string]any{"namespace": "flink", "deployment": "custom-operator", "lookback_minutes": 90, "limit_bytes": 4096, "timestamps": false}, []kubernetesInvocation{
+			kube("flink", "logs", "deployment/custom-operator", "--since=90m", "--since-time=", "--tail=200", "--limit-bytes=4096", "--timestamps=false"),
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -314,8 +331,13 @@ func TestScenario_KubernetesTroubleshootingTools(t *testing.T) {
 				if len(slicesResult["items"].([]any)) != 1 || !strings.Contains(result.Content[0].Text, "10.0.0.42") {
 					t.Fatalf("EndpointSlice output: %s", result.Content[0].Text)
 				}
-			case "k8s_basic_configmap_keys":
-				assertJSONEqual(t, []byte(`{"exit_code":0,"stderr":"","truncated":false,"name":"settings","resource_version":"42","data_keys":["logging"],"binary_data_keys":["bundle"]}`), result.Content[0].Text)
+			case "k8s_basic_configmap_yaml":
+				stdout := mustJSON(t, result.Content[0].Text)["stdout"].(string)
+				if !strings.Contains(stdout, "kind: ConfigMap\n") || !strings.Contains(stdout, "  logging: debug\n") {
+					t.Fatalf("ConfigMap YAML: %q", stdout)
+				}
+			case "k8s_flink_deployment_list":
+				assertJSONEqual(t, []byte(`[{"name":"stream.v2","namespace":"flink","job_state":"RUNNING","lifecycle_state":"STABLE"}]`), result.Content[0].Text)
 			}
 		})
 	}
@@ -365,8 +387,8 @@ func TestScenario_KubernetesTroubleshootingRejectsUnsafeInputs(t *testing.T) {
 		name  string
 		input map[string]any
 	}{
-		{"k8s_basic_list_pods", map[string]any{"namespace": "kube-system"}},
-		{"k8s_basic_list_pods", map[string]any{"namespace": []any{"workloads"}}},
+		{"k8s_basic_pod_list", map[string]any{"namespace": "kube-system"}},
+		{"k8s_basic_pod_list", map[string]any{"namespace": []any{"workloads"}}},
 		{"k8s_basic_pod_logs", map[string]any{"pod": "--all-pods"}},
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "container": "--follow"}},
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "previous": "true"}},
@@ -374,16 +396,17 @@ func TestScenario_KubernetesTroubleshootingRejectsUnsafeInputs(t *testing.T) {
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "deployment": "api"}},
 		{"k8s_basic_pod_logs", map[string]any{"deployment": "jobs/api"}},
 		{"k8s_basic_pod_logs", map[string]any{"pod": "pod-1", "start_time": "--follow"}},
-		{"k8s_flink_operator_logs", map[string]any{"tail_lines": -1}},
+		{"k8s_flink_deployment_logs", map[string]any{"tail_lines": -1}},
 		{"k8s_basic_dns_lookup", map[string]any{"name": "another.namespace"}},
 		{"k8s_basic_dns_lookup", map[string]any{"name": "api", "namespace": "default"}},
 		{"k8s_basic_dns_lookup", map[string]any{"name": "api", "cluster_domain": "example.com"}},
 		{"k8s_basic_dns_resolver_config", map[string]any{"probe_pod": "unlisted-pod"}},
-		{"k8s_basic_envoy_proxy_routes", map[string]any{"pod": "unlisted-pod"}},
+		{"k8s_basic_envoyproxy_routes", map[string]any{"pod": "unlisted-pod"}},
 		{"k8s_basic_service_endpoints", map[string]any{"name": "api,app=other"}},
-		{"k8s_basic_describe_ingress", map[string]any{"name": "service/other"}},
-		{"k8s_basic_configmap_keys", map[string]any{"name": "settings\n--all-namespaces"}},
-		{"k8s_flink_describe_deployment", map[string]any{"name": "-f"}},
+		{"k8s_basic_ingress_describe", map[string]any{"name": "service/other"}},
+		{"k8s_basic_configmap_yaml", map[string]any{"name": "settings\n--all-namespaces"}},
+		{"k8s_basic_deployment_describe_for_platdev", map[string]any{"name": "api", "namespace": "flink"}},
+		{"k8s_flink_deployment_describe", map[string]any{"name": "-f"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := tools[tc.name].Handler(t.Context(), tc.input); err == nil {
@@ -400,11 +423,11 @@ func TestScenario_FlinkLifecycleTools(t *testing.T) {
 	t.Run("disabled by default", func(t *testing.T) {
 		tools, _ := kubernetesFixtureTools(t, loadKubernetesTools(t, flinkLifecycleExample))
 		for _, operation := range []string{"apply", "delete"} {
-			if _, ok := tools["k8s_flink_"+operation+"_deployment"]; ok {
+			if _, ok := tools["k8s_flink_deployment_"+operation]; ok {
 				t.Fatalf("Flink %s tool should be disabled", operation)
 			}
 		}
-		if len(tools) != 3 {
+		if len(tools) != 4 {
 			t.Fatalf("Flink diagnostics should be registered, got %d tools", len(tools))
 		}
 	})
@@ -417,25 +440,49 @@ func TestScenario_FlinkLifecycleTools(t *testing.T) {
 			}
 		}
 		tools, trace := kubernetesFixtureTools(t, cfg)
+		const manifest = "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml"
+		var want []kubernetesInvocation
 		for _, operation := range []string{"apply", "delete"} {
-			tool := tools["k8s_flink_"+operation+"_deployment"]
+			tool := tools["k8s_flink_deployment_"+operation]
 			if tool.Handler == nil || tool.Annotations["readOnlyHint"] != false || tool.Annotations["destructiveHint"] != true {
 				t.Fatalf("unexpected registration for %s: %#v", operation, tool.Annotations)
 			}
 			if _, err := tool.Handler(t.Context(), map[string]any{"namespace": "default"}); err == nil {
 				t.Fatal("expected unconfigured lifecycle namespace to fail")
 			}
-			_, err := tool.Handler(t.Context(), map[string]any{"namespace": "flink", "path": "other.yaml"})
+			if _, err := tool.Handler(t.Context(), map[string]any{"namespace": "flink", "path": "other.yaml"}); err == nil {
+				t.Fatal("expected manifest path override to fail")
+			}
+			_, err := tool.Handler(t.Context(), map[string]any{"namespace": "flink"})
 			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		want := []kubernetesInvocation{
-			{Args: []string{"kubectl", "--namespace=flink", "--request-timeout=25s", "apply", "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml"}, Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1"},
-			{Args: []string{"kubectl", "--namespace=flink", "--request-timeout=25s", "delete", "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml", "--ignore-not-found=true", "--wait=false"}, Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1"},
+			mutation := []string{"apply", manifest}
+			if operation == "delete" {
+				mutation = []string{"delete", "flinkdeployments.flink.apache.org/stream.v2", "--ignore-not-found=true", "--wait=false"}
+			}
+			for _, args := range [][]string{
+				{"--request-timeout=25s", "create", manifest, "--dry-run=client", "-o", "json"},
+				{"--request-timeout=15s", "get", "flinkdeployments.flink.apache.org", "--field-selector=metadata.name=stream.v2", "-o", "json"},
+				append([]string{"--request-timeout=25s"}, mutation...),
+			} {
+				want = append(want, kubernetesInvocation{
+					Args: append([]string{"kubectl", "--namespace=flink"}, args...), Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1",
+				})
+			}
 		}
 		if got := kubernetesTrace(t, trace); !reflect.DeepEqual(got, want) {
 			t.Fatalf("CLI invocations = %#v, want %#v", got, want)
+		}
+	})
+	t.Run("reject session deployment", func(t *testing.T) {
+		tools, trace := kubernetesFixtureTools(t, loadKubernetesTools(t, flinkLifecycleExample))
+		_, err := tools["k8s_flink_deployment_describe"].Handler(t.Context(), map[string]any{"name": "session"})
+		if err == nil || !strings.Contains(err.Error(), "application-mode FlinkDeployment not found") {
+			t.Fatalf("expected session deployment to be rejected, got %v", err)
+		}
+		if calls := kubernetesTrace(t, trace); len(calls) != 1 || !slices.Contains(calls[0].Args, "--field-selector=metadata.name=session") {
+			t.Fatalf("session deployment reached describe: %#v", calls)
 		}
 	})
 }

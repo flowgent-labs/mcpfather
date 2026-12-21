@@ -19,34 +19,85 @@ native_tools: {} # Set expose to select native tools.
 
 virtual_tools:
   - name: gcp_log_query
-    description: Query Cloud Logging by time range and optional GKE workload filters, and return a TFS artifact address.
+    description: Query Cloud Logging by UTC time range, optional GKE workload filters, and a keyword; return a TFS artifact address.
     input_schema: &gcp_log_input
       type: object
       properties:
+        <<: &gcp_log_options
+          start_time:
+            type: string
+            description: Inclusive UTC timestamp (YYYY-MM-DDTHH:MM:SSZ). Defaults to the end time minus lookback_minutes.
+            maxLength: 20
+            pattern: &utc_time '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+          end_time:
+            type: string
+            description: Exclusive UTC timestamp (YYYY-MM-DDTHH:MM:SSZ). Defaults to now.
+            maxLength: 20
+            pattern: *utc_time
+          lookback_minutes: {type: integer, minimum: 1, default: 60}
+          limit: {type: integer, minimum: 1, default: 1000}
+          severity: {type: string, enum: [DEFAULT, DEBUG, INFO, NOTICE, WARNING, ERROR, CRITICAL, ALERT, EMERGENCY], default: WARNING}
+          keyword:
+            type: string
+            description: Literal case-insensitive substring to find in any log field, like a quoted search in Logs Explorer.
+            pattern: '^[^-\x00-\x1f][^\x00-\x1f]*$'
+            maxLength: 512
+          project_id:
+            type: string
+            description: Exact GKE resource project ID. Does not change the configured gcloud project.
+            maxLength: 253
+            pattern: '^(?:[a-z0-9][a-z0-9.-]*:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+          location:
+            type: string
+            description: Exact GKE region or zone, such as europe-west2 or europe-west2-a.
+            maxLength: 63
+            pattern: &dns_label '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+          cluster_name:
+            type: string
+            description: Exact GKE cluster name.
+            maxLength: 63
+            pattern: *dns_label
+          namespace:
+            type: string
+            description: Exact Kubernetes namespace. Omit to search all namespaces.
+            maxLength: 63
+            pattern: *dns_label
+          pod_name:
+            type: string
+            description: Exact GKE Pod name or a RE2 pattern starting with ^. Omit to match any Pod.
+            oneOf:
+              - {maxLength: 253, pattern: &k8s_name '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'}
+              - &prefix_regex {maxLength: 512, pattern: '^\^[^\x00-\x1f]+$'}
+          deployment_name:
+            type: string
+            description: Exact value of the Pod template's deployment label or a RE2 pattern starting with ^.
+            oneOf:
+              - {maxLength: 63, pattern: *k8s_name}
+              - *prefix_regex
+          container_name:
+            type: string
+            description: Exact GKE container name or a RE2 pattern starting with ^.
+            oneOf:
+              - {maxLength: 63, pattern: *dns_label}
+              - *prefix_regex
+          pod_labels: &pod_labels
+            type: object
+            description: Pod label key/value pairs. Each value is exact or a RE2 pattern starting with ^. All pairs must match.
+            minProperties: 1
+            propertyNames: {maxLength: 317, pattern: '^([a-z0-9]([a-z0-9.-]*[a-z0-9])?/)?[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$'}
+            additionalProperties:
+              type: string
+              oneOf:
+                - {maxLength: 63, pattern: '^([A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?)?$'}
+                - *prefix_regex
+          deployment_labels:
+            <<: *pod_labels
+            description: Labels copied from the Deployment's Pod template to its Pods. Values are exact or RE2 patterns starting with ^.
         filter:
           type: string
-          description: Additional Cloud Logging filter expression. Use an empty string to include all severities.
-          default: 'severity>=WARNING'
-        pod_name:
-          type: string
-          description: Exact GKE Pod name. Omit to match any Pod.
-          maxLength: 253
-        deployment_name:
-          type: string
-          description: Exact Deployment name recorded in the Pod template's deployment label. Omit to match any Deployment.
-          maxLength: 63
-        namespace:
-          type: string
-          description: GKE namespace. Omit to search all namespaces.
-          maxLength: 63
-        start_time:
-          type: string
-          description: Inclusive UTC timestamp (YYYY-MM-DDTHH:MM:SSZ). Defaults to the end time minus lookback_minutes.
-        end_time:
-          type: string
-          description: Exclusive UTC timestamp (YYYY-MM-DDTHH:MM:SSZ). Defaults to now.
-        lookback_minutes: {type: integer, minimum: 1, default: 60}
-        limit: {type: integer, minimum: 1, maximum: 1000, default: 1000}
+          description: Optional Cloud Logging expression that overrides the severity filter. Use an empty string to include all severities.
+          pattern: '^([^-\x00-\x1f][^\x00-\x1f]*)?$'
+          maxLength: 2048
       additionalProperties: false
     pipeline:
       - &build_gcp_log_query
@@ -55,41 +106,38 @@ virtual_tools:
         spec:
           from: $input
           expr: |
-            def timestamp:
-              if . == null then null
-              elif type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-              then fromdateiso8601
-              else error("expected a UTC timestamp in YYYY-MM-DDTHH:MM:SSZ format") end;
-            def positive_integer:
-              type == "number" and . >= 1 and floor == .;
-            def optional_name($max):
-              . == null or (type == "string" and length <= $max and
-                test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"));
-            if (.filter | type != "string") or
-              (.lookback_minutes | positive_integer | not) or
-              (.limit | (positive_integer and . <= 1000) | not) or
-              (.pod_name | optional_name(253) | not) or
-              (.deployment_name | optional_name(63) | not) or
-              (.namespace | optional_name(63) | not)
-            then error("invalid log query input") else . end
-            | (.end_time | timestamp // (now | floor)) as $end
+            def timestamp: select(. != null) | fromdateiso8601;
+            def clause($field; $value):
+              select($value != null)
+              | $field + (if $value | startswith("^") then " =~ " else " = " end) + ($value | @json);
+            ((.end_time | timestamp) // (now | floor)) as $end
             | ((.start_time | timestamp) // ($end - .lookback_minutes * 60)) as $start
             | if $start >= $end then error("start_time must be before end_time") else . end
+            | [
+                clause("resource.labels.project_id"; .project_id),
+                clause("resource.labels.location"; .location),
+                clause("resource.labels.cluster_name"; .cluster_name),
+                clause("resource.labels.pod_name"; .pod_name),
+                clause("labels.\"k8s-pod/deployment\""; .deployment_name),
+                clause("resource.labels.namespace_name"; .namespace),
+                clause("resource.labels.container_name"; .container_name),
+                ((.deployment_labels // {}), (.pod_labels // {}) | to_entries[] | clause("labels." + (("k8s-pod/" + .key) | @json); .value))
+              ] as $workload
             | {
                 limit,
-                filter: ([
-                  "timestamp >= " + ($start | todateiso8601 | @json),
+                conditions: ([
+                  ($start | todateiso8601 | @json),
                   "timestamp < " + ($end | todateiso8601 | @json),
-                  (if .pod_name or .deployment_name or .namespace then "resource.type = \"k8s_container\"" else empty end),
-                  (if .pod_name then "resource.labels.pod_name = " + (.pod_name | @json) else empty end),
-                  (if .deployment_name then "labels.\"k8s-pod/deployment\" = " + (.deployment_name | @json) else empty end),
-                  (if .namespace then "resource.labels.namespace_name = " + (.namespace | @json) else empty end),
-                  (if .filter != "" then "(" + .filter + ")" else empty end)
+                  (select($workload | length > 0) | "resource.type = \"k8s_container\"")
+                ] + $workload + [
+                  (.keyword | select(. != null) | @json),
+                  (.filter // ("severity>=" + .severity) | select(. != "") | "(" + . + ")")
                 ] | join(" AND "))
               }
-      - id: logs
+      - &read_gcp_logs
+        id: logs
         kind: command
-        spec: &read_gcp_logs
+        spec:
           mode: jsonrpc2
           upstream: mcp-relay-proxy
           shell: bash
@@ -103,11 +151,12 @@ virtual_tools:
             - --format=json
             - --quiet
             - --
-            - '{{.query.filter}}'
+            - 'timestamp >= {{.query.conditions}}'
           timeout: 60s
           parse: json
           output_mode: file
-      - id: done
+      - &return_query
+        id: done
         kind: return
         spec:
           from: $logs
@@ -118,11 +167,40 @@ virtual_tools:
     input_schema: *gcp_log_input
     pipeline:
       - *build_gcp_log_query
-      - id: logs
-        kind: command
-        spec: *read_gcp_logs
-      - id: done
+      - *read_gcp_logs
+      - &return_download
+        id: done
         kind: return
         spec:
           from: $logs.artifact.url
           expr: '"Please read this result file: " + .'
+
+  - name: gcp_log_query_with_podlabels_for_platdev
+    description: Query platdev container logs matching all supplied Pod labels.
+    input_schema: &gcp_pod_labels_input
+      type: object
+      required: [pod_labels]
+      properties: &platdev_log_options
+        <<: *gcp_log_options
+        namespace: {type: string, enum: [platdev], default: platdev}
+      additionalProperties: false
+    pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_query]
+
+  - name: gcp_log_download_with_podlabels_for_platdev
+    description: Download platdev container logs matching all supplied Pod labels.
+    input_schema: *gcp_pod_labels_input
+    pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_download]
+
+  - name: gcp_log_query_with_containername_for_platdev
+    description: Query platdev logs by exact container name or RE2 prefix pattern.
+    input_schema: &gcp_container_name_input
+      type: object
+      required: [container_name]
+      properties: *platdev_log_options
+      additionalProperties: false
+    pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_query]
+
+  - name: gcp_log_download_with_containername_for_platdev
+    description: Download platdev logs by exact container name or RE2 prefix pattern.
+    input_schema: *gcp_container_name_input
+    pipeline: [*build_gcp_log_query, *read_gcp_logs, *return_download]

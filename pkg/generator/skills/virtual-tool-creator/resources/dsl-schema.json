@@ -102,7 +102,10 @@
       },
       "properties": {
         "args": {
+          "description": "Literal argv with static flags and subcommands; templates may supply values only. Runtime validates 4096 bytes per argument and 16384 bytes total without rewriting values.",
           "items": {
+            "maxLength": 4096,
+            "pattern": "^[^\\x00-\\x1f]*$",
             "type": "string"
           },
           "type": "array"

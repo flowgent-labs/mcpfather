@@ -83,7 +83,7 @@ func (s StepConfig) MarshalYAML() (any, error) {
 
 // Normalize validates the static configuration and returns a copy with defaults.
 func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
-	if s == nil || strings.TrimSpace(s.Command) == "" || strings.ContainsAny(s.Command, "$\x00") || strings.Contains(s.Command, "{{") {
+	if s == nil || strings.TrimSpace(s.Command) == "" || strings.Contains(s.Command, "$") || strings.Contains(s.Command, "{{") || validateCommandArg(s.Command) != nil || commandShellExecutable(s.Command) {
 		return CommandSpec{}, 0, fmt.Errorf("spec.command must be a fixed executable")
 	}
 	spec := *s
@@ -123,10 +123,11 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 	if err != nil || timeout <= 0 {
 		return CommandSpec{}, 0, fmt.Errorf("spec.timeout must be a positive duration")
 	}
-	for i, arg := range spec.Args {
-		if _, err := ExpandCommandTemplate(arg, func(string) (string, error) { return "", nil }); err != nil {
-			return CommandSpec{}, 0, fmt.Errorf("spec.args[%d]: %w", i, err)
-		}
+	if err := validateCommandSubcommands(spec.Command, spec.Args); err != nil {
+		return CommandSpec{}, 0, err
+	}
+	if _, err := RenderCommandArgs(spec.Args, func(string) (string, error) { return "x", nil }); err != nil {
+		return CommandSpec{}, 0, err
 	}
 	for name, value := range spec.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(value, 0) {

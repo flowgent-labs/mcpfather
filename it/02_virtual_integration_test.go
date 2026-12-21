@@ -4373,7 +4373,7 @@ func validateAgainstSchema(schemaBytes []byte, instanceBytes []byte) error {
 // config (including sonatypeiq upstream) to disk rather than relying on a
 // single env var override. The env var MCP__UPSTREAM__DEFAULT__ENDPOINT is
 // deliberately NOT set — the config YAML provides both endpoints.
-func startMultiUpstreamServer(t *testing.T, projectDir, homeDir, configYAML string) (cleanup func(), baseURL string) {
+func startMultiUpstreamServer(t *testing.T, projectDir, homeDir, configYAML string, env ...string) (cleanup func(), baseURL string) {
 	t.Helper()
 
 	writeVirtualConfig(t, homeDir, filepath.Base(projectDir), configYAML)
@@ -4382,7 +4382,7 @@ func startMultiUpstreamServer(t *testing.T, projectDir, homeDir, configYAML stri
 	port := fmt.Sprintf("%d", unusedTCPPort(t))
 
 	cmd := exec.Command(binPath, "--transport", "http", "--port", port, "-v", "1")
-	cmd.Env = testProcessEnv("HOME=" + homeDir)
+	cmd.Env = testProcessEnv(append([]string{"HOME=" + homeDir}, env...)...)
 	var stderrBuf strings.Builder
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {

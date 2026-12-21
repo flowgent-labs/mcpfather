@@ -60,26 +60,77 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools) != 2 || tools[0].Name != "gcp_log_query" {
-		t.Fatal("gcp_log_query was not registered")
+	byName := make(map[string]pipeline.VirtualToolEntry, len(tools))
+	for _, tool := range tools {
+		byName[tool.Name] = tool
 	}
+	query := byName["gcp_log_query"]
 
-	for _, tc := range []struct {
+	type logCase struct {
 		name   string
 		input  map[string]any
 		limit  int
 		filter string
-	}{
-		{"defaults", nil, 1000, ""},
+		tool   string
+	}
+	cases := []logCase{
+		{"defaults", nil, 1000, "", ""},
 		{"workload and absolute range", map[string]any{
 			"pod_name": "api-55db-abcde", "deployment_name": "api", "namespace": "workloads",
 			"start_time": "2026-12-20T01:00:00Z", "end_time": "2026-12-20T02:00:00Z",
-			"filter": "severity=ERROR OR severity=WARNING", "limit": 25,
-		}, 25, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "k8s_container" AND resource.labels.pod_name = "api-55db-abcde" AND labels."k8s-pod/deployment" = "api" AND resource.labels.namespace_name = "workloads" AND (severity=ERROR OR severity=WARNING)`},
+			"filter": "severity=ERROR OR severity=WARNING", "limit": 1500,
+		}, 1500, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "k8s_container" AND resource.labels.pod_name = "api-55db-abcde" AND labels."k8s-pod/deployment" = "api" AND resource.labels.namespace_name = "workloads" AND (severity=ERROR OR severity=WARNING)`, ""},
 		{"custom lookback without severity", map[string]any{
 			"end_time": "2026-12-20T02:00:00Z", "lookback_minutes": 15, "filter": "",
-		}, 1000, `timestamp >= "2026-12-20T01:45:00Z" AND timestamp < "2026-12-20T02:00:00Z"`},
-	} {
+		}, 1000, `timestamp >= "2026-12-20T01:45:00Z" AND timestamp < "2026-12-20T02:00:00Z"`, ""},
+		{"severity enum", map[string]any{
+			"end_time": "2026-12-20T02:00:00Z", "severity": "ERROR",
+		}, 1000, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND (severity>=ERROR)`, ""},
+		{"Flink workload with exact scope and fuzzy labels", map[string]any{
+			"start_time": "2026-12-20T01:00:00Z", "end_time": "2026-12-20T02:00:00Z",
+			"project_id": "xxx-12345-platdev", "location": "europe-west2", "cluster_name": "platdev", "namespace": "xxx-flink-dev",
+			"pod_name": "^xxx-etl-", "deployment_name": "^xxx-etl-", "container_name": "^flink-",
+			"deployment_labels": map[string]any{"app": "^xxx-etl-abcd1234-xx"},
+			"pod_labels":        map[string]any{"type": "flink-native-kubernetes", "job-name": `^daily\.v[12]-`},
+			"keyword":           `Flink job "关键字"`,
+			"severity":          "DEFAULT",
+		}, 1000, `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z"` +
+			` AND resource.type = "k8s_container" AND resource.labels.project_id = "xxx-12345-platdev" AND resource.labels.location = "europe-west2" AND resource.labels.cluster_name = "platdev"` +
+			` AND resource.labels.pod_name =~ "^xxx-etl-" AND labels."k8s-pod/deployment" =~ "^xxx-etl-" AND resource.labels.namespace_name = "xxx-flink-dev" AND resource.labels.container_name =~ "^flink-"` +
+			` AND labels."k8s-pod/app" =~ "^xxx-etl-abcd1234-xx" AND labels."k8s-pod/job-name" =~ "^daily\\.v[12]-" AND labels."k8s-pod/type" = "flink-native-kubernetes" AND "Flink job \"关键字\"" AND (severity>=DEFAULT)`, ""},
+	}
+	for _, action := range []string{"query", "download"} {
+		for _, selector := range []struct {
+			suffix, property, clauses string
+			value                     any
+		}{
+			{"podlabels", "pod_labels", `labels."k8s-pod/app.kubernetes.io/name" =~ "^api-" AND labels."k8s-pod/tier" = "backend"`, map[string]any{"app.kubernetes.io/name": "^api-", "tier": "backend"}},
+			{"containername", "container_name", `resource.labels.container_name =~ "^api-(server|worker)"`, "^api-(server|worker)"},
+		} {
+			name := "gcp_log_" + action + "_with_" + selector.suffix + "_for_platdev"
+			input := map[string]any{
+				selector.property: selector.value, "keyword": "deadline exceeded",
+				"start_time": "2026-12-20T01:00:00Z", "end_time": "2026-12-20T02:00:00Z",
+				"cluster_name": "gke-platdev", "deployment_name": "^api-",
+				"deployment_labels": map[string]any{"release": "^stable-"},
+			}
+			workload := selector.clauses + ` AND labels."k8s-pod/release" =~ "^stable-"`
+			if selector.property == "pod_labels" {
+				input["namespace"] = "platdev"
+				input["container_name"] = "^api-worker"
+				workload = `resource.labels.container_name =~ "^api-worker" AND labels."k8s-pod/release" =~ "^stable-" AND ` + selector.clauses
+			} else {
+				input["pod_labels"] = map[string]any{"type": "worker"}
+				workload += ` AND labels."k8s-pod/type" = "worker"`
+			}
+			cases = append(cases, logCase{
+				name: name, tool: name, limit: 1000, input: input,
+				filter: `timestamp >= "2026-12-20T01:00:00Z" AND timestamp < "2026-12-20T02:00:00Z" AND resource.type = "k8s_container"` +
+					` AND resource.labels.cluster_name = "gke-platdev" AND labels."k8s-pod/deployment" =~ "^api-" AND resource.labels.namespace_name = "platdev" AND ` + workload + ` AND "deadline exceeded" AND (severity>=WARNING)`,
+			})
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			before := time.Now().UTC().Truncate(time.Second)
 			var storedURL string
@@ -94,7 +145,14 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 				storedURL = "https://tfs.example.test/_/tfs/download/" + name
 				return storedURL, nil
 			})
-			result, err := tools[0].Handler(ctx, tc.input)
+			tool := query
+			if tc.tool != "" {
+				tool = byName[tc.tool]
+			}
+			if tool.Handler == nil {
+				t.Fatalf("tool was not registered: %s", tc.tool)
+			}
+			result, err := tool.Handler(ctx, tc.input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,6 +174,12 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 			} else if filter != tc.filter {
 				t.Fatalf("filter = %q, want %q", filter, tc.filter)
 			}
+			if strings.HasPrefix(tc.tool, "gcp_log_download_") {
+				if storedURL == "" || result.Content[0].Text != "Please read this result file: "+storedURL {
+					t.Fatalf("download result = %q, want TFS URL %s", result.Content[0].Text, storedURL)
+				}
+				return
+			}
 			artifact := mustJSON(t, result.Content[0].Text)["artifact"].(map[string]any)
 			if storedURL == "" || artifact["url"] != storedURL {
 				t.Fatalf("artifact = %#v, want TFS URL %s", artifact, storedURL)
@@ -130,14 +194,33 @@ func TestScenario_GCPLogQuery(t *testing.T) {
 	for _, args := range []map[string]any{
 		{"pod_name": `api" OR severity=INFO`},
 		{"deployment_name": "deployment/api"},
+		{"cluster_name": "^plat"},
+		{"namespace": "^flink"},
+		{"project_id": "--project=other"},
 		{"start_time": "yesterday"},
+		{"start_time": "2026-12-20T09:00:00"},
+		{"end_time": "2026-12-20T10:00:00+08:00"},
 		{"start_time": "2026-12-20T03:00:00Z", "end_time": "2026-12-20T02:00:00Z"},
 		{"lookback_minutes": 0},
-		{"limit": 1001},
+		{"limit": 0},
+		{"limit": 1.5},
+		{"container_name": "^api\nworker"},
+		{"pod_labels": map[string]any{"app": "^"}},
+		{"keyword": "first\nsecond"},
+		{"severity": "unsupported"},
+		{"filter": "-unexpected"},
 	} {
-		if _, err := tools[0].Handler(invalidQueryContext, args); err == nil {
+		if _, err := query.Handler(invalidQueryContext, args); err == nil {
 			t.Errorf("query should reject %#v", args)
 		}
+	}
+	for _, name := range []string{"gcp_log_query_with_podlabels_for_platdev", "gcp_log_download_with_containername_for_platdev"} {
+		if _, err := byName[name].Handler(invalidQueryContext, nil); err == nil {
+			t.Errorf("%s accepted a missing selector", name)
+		}
+	}
+	if _, err := byName["gcp_log_download_with_containername_for_platdev"].Handler(invalidQueryContext, map[string]any{"container_name": "api", "namespace": "other"}); err == nil {
+		t.Fatal("scoped tool accepted a namespace override")
 	}
 	if len(requests) != 0 {
 		t.Fatal("invalid input reached the relay")
@@ -197,7 +280,7 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := strings.Replace(string(data), "    endpoint: http://127.0.0.1:8080/", fmt.Sprintf(`    endpoint: %s/relay/command/?scope=gcp
+	cfg := strings.Replace(string(data), "    endpoint: http://127.0.0.1:8080/", fmt.Sprintf(`    endpoint: %s/unused-yaml-endpoint
     auth:
       static:
         web_token: relay-fixture-token
@@ -208,7 +291,8 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
         cookie_token: different-backend=fixture`, relay.URL, relay.URL), 1)
 
 	projectDir, homeDir := genProject(t, "", ""), t.TempDir()
-	cleanup, baseURL := startMultiUpstreamServer(t, projectDir, homeDir, cfg)
+	cleanup, baseURL := startMultiUpstreamServer(t, projectDir, homeDir, cfg,
+		"MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT="+relay.URL+"/relay/command/?scope=gcp")
 	defer cleanup()
 
 	init, sessionID := mcpHTTPCall(t, baseURL, "ping", nil)

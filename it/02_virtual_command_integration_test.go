@@ -24,7 +24,7 @@ func commandIntegrationConfig(spec string) string {
 	return `
 virtual_tools:
   - name: command_test
-    input_schema: {type: object}
+    input_schema: {type: object, properties: {filter: {type: string, maxLength: 2048, pattern: '^([^-\x00-\x1f][^\x00-\x1f]*)?$'}}}
     pipeline:
       - id: job
         kind: command
@@ -250,7 +250,7 @@ func TestE2E_VirtualTool_Command(t *testing.T) {
 	configYAML := fmt.Sprintf(`
 virtual_tools:
   - name: command_direct
-    input_schema: {type: object}
+    input_schema: {type: object, required: [message], properties: {message: {type: string, maxLength: 1024, pattern: '^([^-\x00-\x1f][^\x00-\x1f]*)?$'}}}
     pipeline:
       - id: job
         kind: command

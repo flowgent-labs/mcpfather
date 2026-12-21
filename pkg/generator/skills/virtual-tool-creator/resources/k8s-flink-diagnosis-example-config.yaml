@@ -1,4 +1,4 @@
-# Install the reviewed FlinkDeployment manifest and enable each operation explicitly.
+# Install one reviewed application-mode FlinkDeployment manifest and enable each operation explicitly.
 # The dedicated kubeconfig must grant write access only to the intended Flink resources.
 server:
   auth:
@@ -18,8 +18,8 @@ upstream:
 native_tools: {} # Set expose to select native tools.
 
 virtual_tools:
-  - name: k8s_flink_apply_deployment
-    description: Apply the reviewed FlinkDeployment manifest in the flink namespace.
+  - name: k8s_flink_deployment_apply
+    description: Apply the reviewed application-mode FlinkDeployment manifest in the flink namespace.
     enabled: false
     annotations: &mutating {readOnlyHint: false, destructiveHint: true}
     input_schema: &lifecycle_input
@@ -35,7 +35,8 @@ virtual_tools:
           from: $input
           vars: {allowed: *lifecycle_namespaces}
           expr: '.namespace as $name | if any($allowed[]; . == $name) then $name else error("namespace is not configured for Flink lifecycle operations") end'
-      - id: result
+      - &read_manifest
+        id: manifest
         kind: command
         spec:
           <<: &lifecycle_command
@@ -48,29 +49,79 @@ virtual_tools:
           args:
             - &namespace_arg '--namespace={{.namespace}}'
             - &lifecycle_request_timeout --request-timeout=25s
-            - apply
+            - create
             - &manifest --filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml
+            - --dry-run=client
+            - -o
+            - json
+          parse: json
+      - &validate_manifest
+        id: name
+        kind: jq
+        spec:
+          from: $manifest
+          vars:
+            namespace: $namespace
+            pattern: &name_pattern '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'
+          expr: |
+            .stdout as $resource
+            | if .exit_code == 0 and .truncated != true and ($resource | type == "object" and
+              .kind == "FlinkDeployment" and (.apiVersion | type == "string" and startswith("flink.apache.org/"))
+              and (.spec.job | type == "object") and .metadata.namespace == $namespace
+              and (.metadata.name | type == "string" and length <= 253 and test($pattern)))
+            then $resource.metadata.name else error("expected one named application-mode FlinkDeployment in the configured namespace") end
+      - &lookup_deployment
+        id: deployment
+        kind: command
+        spec:
+          <<: &read_json
+            <<: &read_command
+              <<: *relay_command
+              command: kubectl
+              env: *kube_env
+              timeout: 20s
+            parse: json
+          args: [*namespace_arg, &request_timeout --request-timeout=15s, get, &flinkdeployments flinkdeployments.flink.apache.org, '--field-selector=metadata.name={{.name}}', -o, json]
+      - &guard_lifecycle_target
+        id: application
+        kind: jq
+        spec:
+          from: $deployment
+          vars: {name: $name}
+          expr: |
+            if .exit_code == 0 and .truncated != true and
+              (.stdout.items | type == "array" and all(.[]; .spec.job | type == "object"))
+            then $name else error("could not verify that the target is absent or in application mode") end
+      - id: result
+        kind: command
+        spec:
+          <<: *lifecycle_command
+          args: [*namespace_arg, *lifecycle_request_timeout, apply, *manifest]
       - &return_result
         id: done
         kind: return
         spec: {from: $result}
 
-  - name: k8s_flink_delete_deployment
-    description: Request deletion of the resources in the fixed FlinkDeployment manifest.
+  - name: k8s_flink_deployment_delete
+    description: Request deletion of the application-mode FlinkDeployment named in the fixed manifest.
     enabled: false
     annotations: *mutating
     input_schema: *lifecycle_input
     pipeline:
       - *validate_lifecycle_namespace
+      - *read_manifest
+      - *validate_manifest
+      - *lookup_deployment
+      - *guard_lifecycle_target
       - id: result
         kind: command
         spec:
           <<: *lifecycle_command
-          args: [*namespace_arg, *lifecycle_request_timeout, delete, *manifest, --ignore-not-found=true, --wait=false]
+          args: [*namespace_arg, *lifecycle_request_timeout, delete, 'flinkdeployments.flink.apache.org/{{.application}}', --ignore-not-found=true, --wait=false]
       - *return_result
 
-  - name: k8s_flink_list_deployments_and_session_jobs
-    description: List FlinkDeployment and FlinkSessionJob resources in an approved namespace.
+  - name: k8s_flink_deployment_list
+    description: List application-mode FlinkDeployments and their job status in an approved namespace.
     annotations: &read_only {readOnlyHint: true}
     input_schema:
       type: object
@@ -88,41 +139,71 @@ virtual_tools:
       - id: result
         kind: command
         spec:
-          <<: &read_command
-            <<: *relay_command
-            command: kubectl
-            env: *kube_env
-            timeout: 20s
-          args: [*namespace_arg, &request_timeout --request-timeout=15s, get, 'flinkdeployments.flink.apache.org,flinksessionjobs.flink.apache.org', -o, wide]
-      - *return_result
+          <<: *read_json
+          args: [*namespace_arg, *request_timeout, get, *flinkdeployments, -o, json]
+      - id: done
+        kind: return
+        spec:
+          from: $result.stdout.items
+          expr: 'map(select(.spec.job | type == "object") | {name: .metadata.name, namespace: .metadata.namespace, job_state: .status.jobStatus.state, lifecycle_state: .status.lifecycleState})'
 
-  - name: k8s_flink_describe_deployment
-    description: Describe a FlinkDeployment, including reconciliation and job status.
+  - name: k8s_flink_deployment_describe
+    description: Describe an application-mode FlinkDeployment, including reconciliation and job status.
     annotations: *read_only
     input_schema:
       type: object
       required: [name]
       properties:
         namespace: *flink_namespace
-        name: &resource_name {type: string, maxLength: 253, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'}
+        name: &resource_name {type: string, maxLength: 253, pattern: *name_pattern}
       additionalProperties: false
     pipeline:
       - *validate_namespace
-      - id: name
+      - &validate_name
+        id: name
         kind: jq
         spec: &validate_resource_name
           from: $input.name
+          vars: {pattern: *name_pattern}
           expr: |
-            if type == "string" and length <= 253 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+            if type == "string" and length <= 253 and test($pattern)
               then . else error("invalid Kubernetes resource name") end
-      - id: result
+      - *lookup_deployment
+      - &require_application
+        id: application
+        kind: jq
+        spec:
+          from: $deployment
+          vars: {name: $name}
+          expr: |
+            if .exit_code == 0 and .truncated != true and
+              (.stdout.items | length == 1 and (.[0].spec.job | type == "object"))
+            then $name else error("application-mode FlinkDeployment not found") end
+      - &describe_application
+        id: result
         kind: command
         spec:
           <<: *read_command
-          args: [*namespace_arg, *request_timeout, describe, 'flinkdeployments.flink.apache.org/{{.name}}']
+          args: [*namespace_arg, *request_timeout, describe, 'flinkdeployments.flink.apache.org/{{.application}}']
       - *return_result
 
-  - name: k8s_flink_operator_logs
+  - name: k8s_flink_deployment_describe_for_platdev
+    description: Describe an application-mode FlinkDeployment in platdev.
+    annotations: *read_only
+    input_schema: &scoped_named_input
+      type: object
+      required: [name]
+      properties: {name: *resource_name}
+      additionalProperties: false
+    pipeline:
+      - {id: namespace, kind: jq, spec: {from: $input, expr: '"platdev"'}}
+      - *validate_name
+      - *lookup_deployment
+      - *require_application
+      - *describe_application
+      - *return_result
+
+  - name: k8s_flink_deployment_logs
     description: Read recent logs from the configured Flink Kubernetes Operator Deployment.
     annotations: *read_only
     input_schema:
@@ -131,7 +212,7 @@ virtual_tools:
         namespace: {<<: *flink_namespace, default: flink-operator}
         deployment: {<<: *resource_name, default: flink-kubernetes-operator}
         lookback_minutes: {type: integer, minimum: 1, default: 30}
-        start_time: {type: string, description: UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) that overrides lookback_minutes.}
+        start_time: {type: string, maxLength: 20, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$', description: UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) that overrides lookback_minutes.}
         tail_lines: {type: integer, minimum: 1, default: 200}
         limit_bytes: {type: integer, minimum: 1, maximum: 1048576, default: 1048576}
         timestamps: {type: boolean, default: true}
@@ -151,12 +232,8 @@ virtual_tools:
                and (.limit_bytes | positive_integer and . <= 1048576) and (.timestamps | type == "boolean")
             then {
               tail_lines, limit_bytes, timestamps,
-              since_arg: (
-                if .start_time == null then "--since=\(.lookback_minutes)m"
-                elif (.start_time | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
-                then "--since-time=" + (.start_time | fromdateiso8601 | todateiso8601)
-                else error("start_time must be a UTC timestamp in YYYY-MM-DDTHH:MM:SSZ format") end
-              )
+              since: (if .start_time == null then "\(.lookback_minutes)m" else "0s" end),
+              since_time: (if .start_time == null then "" else (.start_time | fromdateiso8601 | todateiso8601) end)
             }
             else error("invalid log window, byte limit, or timestamps flag") end
       - id: result
@@ -168,7 +245,8 @@ virtual_tools:
             - *request_timeout
             - logs
             - 'deployment/{{.deployment}}'
-            - '{{.log_window.since_arg}}'
+            - '--since={{.log_window.since}}'
+            - '--since-time={{.log_window.since_time}}'
             - '--tail={{.log_window.tail_lines}}'
             - '--limit-bytes={{.log_window.limit_bytes}}'
             - '--timestamps={{.log_window.timestamps}}'

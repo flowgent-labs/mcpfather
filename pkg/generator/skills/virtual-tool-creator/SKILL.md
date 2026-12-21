@@ -56,7 +56,7 @@ check-jsonschema \
   ~/.<binary-name>/config.yaml
 ```
 
-Regenerate the schema when Go structs change: `make gen-config-dsl-schema`
+Regenerate the schema when DSL constraints change: `make gen-config-dsl-schema`. The DSL schema checks the YAML shape and literal arguments; MCPFather validates `input_schema` and the rendered argv at runtime. Relay Server independently validates the received argv against its host policy before execution. Validation rejects invalid input; it does not strip characters, trim values, or expand shell variables in argv.
 
 ### Phase 4: Deliver
 
@@ -109,7 +109,25 @@ The first path segment after `$` resolves to:
 - Without `parse: json`, the response body is kept as a raw text string
 - Parsed JSON enables dot-path access: `$stepId.field.subfield`
 - HTTP steps return `{body, headers}`. Read payload fields through `$stepId.body` and response headers through `$stepId.headers`; single-value headers are strings and multi-value headers are arrays (for example, `$csrfBootstrap.headers.Set-Cookie`).
-- Command steps accept an argument array with scalar templates such as `{{.input.filter}}`. With `mode: jsonrpc2`, select a relay through `spec.upstream` and configure its endpoint under `upstream`. Set `output_mode: file` to copy the relay artifact into the tool's TFS download directory while preserving the source extension. Return `$stepId.artifact.url` to give the client the TFS download address. Existing configurations with `output.workdir` expose the file path in `$stepId.artifact.local_path` and, in JSON-RPC mode, the parsed content in `$stepId.stdout`. See the [GCP log tools example](resources/gcp-log-query-example-config.yaml).
+- Command steps use a fixed executable and one string per argv element. With `mode: jsonrpc2`, set `spec.upstream` to a named `upstream` entry. The shipped examples use `mcp-relay-proxy`; override its URL with `MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT` without renaming it to `default`. With `output_mode: file`, use `$stepId.artifact.url` for the TFS download address. Configurations with `output.workdir` expose `$stepId.artifact.local_path` and, in JSON-RPC mode, `$stepId.stdout`.
+
+### 5. Command Argument Safety
+
+- Hardcode flags, subcommands, `--`, and fixed filter expressions in YAML. Templates may supply values only: for example, `'--project={{.input.project}}'` is valid, but a template must never produce a flag, a subcommand, `--`, or shell source. This also applies to values from `jq` or `foreach`. Write any options taking values before the subcommand as `--flag=value`, and keep a `kubectl exec` or `debug` remote executable static and non-shell.
+- Declare every agent-controlled field in `input_schema`. Use `additionalProperties: false`. For strings, provide `maxLength` and a strict `pattern` or `enum`; for numeric values use minimum/maximum, and use boolean types for switches such as `'--previous={{.input.previous}}'`. For DNS-label identifiers (namespace/container), use `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` and `maxLength: 63`; for Pod or resource names, use a DNS-subdomain pattern that also permits dots and `maxLength: 253`. Use the provider-specific identifier pattern for GCP projects.
+- Use a bounded `enum` for a variable filter whenever possible. A free-form filter is an exception: keep it in a single argv element and use a bounded string with a pattern such as `'^([^-\x00-\x1f][^\x00-\x1f]*)?$'` to reject leading `-` and C0 controls while allowing spaces, quotes, comparison operators, and parentheses. Preserve legal values as supplied. Each rendered arg is limited to 4,096 UTF-8 bytes, and their sum to 16,384 bytes; these are runtime byte limits, not JSON Schema character counts.
+- Use direct argv execution. Do not call `sh -c`, `bash -c`, or build shell code. Relay validates flags against its own allowlist; ensure the intended executable and flags are enabled by the host administrator.
+
+```yaml
+# Cloud Logging accepts one filter argument; use one of these two forms.
+args: [logging, read, --project=my-proj, --, 'severity>=ERROR']
+# For the variable form, declare severity: {type: string, enum: [WARNING, ERROR], maxLength: 7}.
+# args: [logging, read, --project=my-proj, --, 'severity>={{.input.severity}}']
+```
+
+See the [GCP log example](resources/gcp-log-query-example-config.yaml) for composing timestamp and workload conditions into one filter. For prefix matching, use `=~` with a quoted RE2 pattern (for example, `container_name: "^worker-"` in the tool input), not equality; keep the field and operators under developer control and quote values with `@json`. See the [kubectl example](resources/k8s-basic-diagnosis-example-config.yaml) for static log flags with typed values and the [Flink example](resources/k8s-flink-diagnosis-example-config.yaml) for targeting only application-mode `FlinkDeployment` resources with a validated name.
+
+**Checklist:** Are all flags, subcommands, delimiters and fixed expressions static? Does every input have a declared type and appropriate `pattern` / `enum` / length or numeric bounds? Can any interpolated value start with `-` or contain controls? Does execution pass argv directly without shell concatenation? Regenerate the configuration if any check fails.
 
 ---
 
