@@ -163,6 +163,11 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 		rpcErr := *resp.Error
 		rpcErr.Data.Stdout = limitCommandText(rpcErr.Data.Stdout)
 		rpcErr.Data.Stderr = limitCommandText(rpcErr.Data.Stderr)
+		rpcErr.Data.Detail = limitCommandText(rpcErr.Data.Detail)
+		if rpcErr.Code == -32602 && rpcErr.Data.Reason == "" {
+			rpcErr.Data.Reason = "invalid_params"
+			rpcErr.Data.ExitCode = -1
+		}
 		return nil, &rpcErr
 	}
 
