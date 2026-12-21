@@ -67,6 +67,10 @@ func TestE2E_UseCases_NativeOpenAPI(t *testing.T) {
 }
 
 func TestE2E_UseCases_KubernetesRelay(t *testing.T) {
+	const (
+		describeDeployment = "k8s_basic_deployment_describe"
+		operatorLogs       = "k8s_flink_deployment_logs"
+	)
 	diagnostics := loadKubernetesDiagnostics(t)
 	trace := filepath.Join(t.TempDir(), "invocations.jsonl")
 	relayURL := startKubernetesRelayFixture(t, trace)
@@ -83,12 +87,12 @@ func TestE2E_UseCases_KubernetesRelay(t *testing.T) {
 	defer cleanup()
 
 	names := useCaseToolNames(t, baseURL)
-	for _, name := range []string{"EchoHeaders", "k8s_basic_describe_deployment", "k8s_flink_operator_logs"} {
+	for _, name := range []string{"EchoHeaders", describeDeployment, operatorLogs} {
 		if !names[name] {
 			t.Errorf("tools/list is missing %s", name)
 		}
 	}
-	for _, name := range []string{"k8s_flink_apply_deployment", "k8s_flink_delete_deployment", "k8s_basic_dns_lookup_ephemeral"} {
+	for _, name := range []string{"k8s_flink_deployment_apply", "k8s_flink_deployment_delete", "k8s_basic_dns_lookup_ephemeral"} {
 		if names[name] {
 			t.Errorf("disabled tool %s appears in tools/list", name)
 		}
@@ -98,8 +102,8 @@ func TestE2E_UseCases_KubernetesRelay(t *testing.T) {
 		name string
 		args map[string]any
 	}{
-		{"k8s_basic_describe_deployment", map[string]any{"name": "demo", "namespace": "workloads"}},
-		{"k8s_flink_operator_logs", map[string]any{"namespace": "flink", "deployment": "demo-operator", "tail_lines": 12}},
+		{describeDeployment, map[string]any{"name": "demo", "namespace": "workloads"}},
+		{operatorLogs, map[string]any{"namespace": "flink", "deployment": "demo-operator", "tail_lines": 12}},
 	} {
 		result := mustJSON(t, callNativeTool(t, baseURL, call.name, call.args))
 		stdout, _ := result["stdout"].(string)
@@ -114,7 +118,7 @@ func TestE2E_UseCases_KubernetesRelay(t *testing.T) {
 		},
 		{
 			Args: []string{"kubectl", "--namespace=flink", "--request-timeout=15s", "logs", "deployment/demo-operator",
-				"--since=30m", "--tail=12", "--limit-bytes=1048576", "--timestamps=true"},
+				"--since=30m", "--since-time=", "--tail=12", "--limit-bytes=1048576", "--timestamps=true"},
 			Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1",
 		},
 	}
