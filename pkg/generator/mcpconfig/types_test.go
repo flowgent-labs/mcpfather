@@ -169,8 +169,8 @@ func TestTFSConfig_Defaults(t *testing.T) {
 	if cfg.Server.TFS.BaseURI != "" {
 		t.Errorf("server.tfs.base_uri = %q, want empty default", cfg.Server.TFS.BaseURI)
 	}
-	if cfg.Server.TFS.CleanJobTTLSeconds != "5m" {
-		t.Errorf("server.tfs.clean_job_ttl_seconds = %q, want 5m", cfg.Server.TFS.CleanJobTTLSeconds)
+	if cfg.Server.TFS.CleanJobTTLSeconds != "1800" {
+		t.Errorf("server.tfs.clean_job_ttl_seconds = %q, want 1800", cfg.Server.TFS.CleanJobTTLSeconds)
 	}
 }
 

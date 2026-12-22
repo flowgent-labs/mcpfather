@@ -134,7 +134,7 @@ mcp_config:
       # Empty means auto-detect from the inbound /mcp request Host/X-Forwarded-* headers.
       base_uri: ""
       # -- Completed temporary TFS files older than this are removed by the background clean job.
-      clean_job_ttl_seconds: "5m"
+      clean_job_ttl_seconds: "1800"
     # -- HTTP server timeouts in seconds. 0 = disabled.
     # write_timeout_seconds must be 0 for SSE (Streamable HTTP) transport.
     read_timeout_seconds: 30

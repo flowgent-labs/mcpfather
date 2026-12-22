@@ -628,11 +628,12 @@ func TestDeploy_FullE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	secondBody, readErr := io.ReadAll(second.Body)
 	second.Body.Close()
-	if second.StatusCode != http.StatusNotFound {
-		t.Fatalf("second PDF download: HTTP %d, want 404", second.StatusCode)
+	if second.StatusCode != http.StatusOK || readErr != nil || !bytes.Equal(secondBody, pdf) {
+		t.Fatalf("second PDF download: HTTP %d, %d/%d bytes, read error %v", second.StatusCode, len(secondBody), len(pdf), readErr)
 	}
-	t.Logf("Authenticated PDF verified byte-for-byte (%d bytes); second fetch returned 404", len(pdf))
+	t.Logf("Authenticated PDF verified byte-for-byte (%d bytes) on both downloads", len(pdf))
 	if got := authenticatedCalls.Load(); got != 3 {
 		t.Fatalf("expected three authenticated upstream calls, got %d", got)
 	}

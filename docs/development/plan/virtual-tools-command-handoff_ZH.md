@@ -22,7 +22,7 @@
 
 - [ ] **确认后续 PR 最新提交的完整 CI 结果**。
 - [ ] **完成后续 PR 审批**。
-- [ ] **验证真实 GCP 日志下载**。已检阅的 `mcp-relay` 实现会拒绝 `gcloud logging read`。这项验证依赖支持该只读子命令的 Relay 版本，以及 MCPFather 可读取的共享产物路径。Relay 侧的改动在 MCPFather PR #37 范围之外。
+- [ ] **验证真实 GCP 日志下载**。使用不再单独限制 `gcloud logging read` 的 Relay Server 版本、具备日志读取权限的 GCP 账号，以及 MCPFather 可读取的共享产物路径。
 
 ## 配置和行为
 
@@ -33,9 +33,9 @@
 
 GCP、Kubernetes 基础诊断和 Flink 示例均通过 `spec.upstream` 选择 `mcp-relay-proxy`，relay 地址配置在 `upstream.mcp-relay-proxy.endpoint`。示例默认地址是 `http://127.0.0.1:8080/`。Kubernetes CLI、kubeconfig 与 Flink manifest 位于 relay 执行端。`KUBECONFIG` 示例统一使用 `$HOME/.kube/config.gke.myproject_automation`。Relay Server 逐项展开 `env` 的值，与启动环境中带 `MCP_RELAY_COMMAND_ENV_` 前缀的值匹配后注入。部署 GCP 工具时替换 `YOUR_GCP_PROJECT` 并启用 `server.tfs.enabled`。嵌入式调用方可省略 `spec.upstream` 并通过 `engine.RegisterCommandTransport` 提供自定义 transport。
 
-可用 `MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT` 覆盖这个命名 endpoint，无需修改 `default`。分段使用双下划线，命名段内的连字符转为单下划线。`args` 只插值，不生成 flag；两端均在执行前校验，Relay 不展开 `args` 内的环境变量。使用 GCP 模板时需在 Relay Server 显式启用 `server.command.allow_gcloud_logging_read`。
+可用 `MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT` 覆盖这个命名 endpoint，无需修改 `default`。分段使用双下划线，命名段内的连字符转为单下划线。`args` 只插值，不生成 flag；两端均在执行前校验，Relay 不展开 `args` 内的环境变量。使用 GCP 模板时，Relay Server 只需在 `server.command.allow_commands.bash` 允许 `gcloud`，不需要 Cloud Logging 专用开关。
 
-两种 GCP 工具都使用 `spec.output_mode: file`。Relay 使用默认产物路径和大小上限，proxy 通过 `artifact.vm_path` 返回源文件路径。MCPFather 保留源文件并将副本写到 `tfs/download/<工具名>/<请求 ID>_<时间戳>.<原后缀>`。原生 HTTP 下载使用同一命名规则。查询工具返回含 TFS 地址的产物元数据，下载工具返回 `Please read this result file: <TFS 地址>`。HTTP 地址的路径与文件的 TFS 相对路径一致，并带有一次性下载凭证。地址优先使用 `server.tfs.base_uri`，未配置时从入站 HTTP 请求推导，CLI 调用则返回本地文件 URI。
+两种 GCP 工具都使用 `spec.output_mode: file`。Relay 使用默认产物路径和大小上限，proxy 通过 `artifact.vm_path` 返回源文件路径。MCPFather 保留源文件并将副本写到 `tfs/download/<工具名>/<请求 ID>_<时间戳>.<原后缀>`。原生 HTTP 下载使用同一命名规则。查询工具返回含 TFS 地址的产物元数据，下载工具返回 `Please read this result file: <TFS 地址>`。HTTP 地址带有签名，可在 `server.tfs.clean_job_ttl_seconds` 指定的期限内重复下载，默认 1800 秒。地址优先使用 `server.tfs.base_uri`，未配置时从入站 HTTP 请求推导，CLI 调用则返回本地文件 URI。
 
 ## 验证记录
 

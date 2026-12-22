@@ -32,6 +32,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"{{.ModuleName}}/pkg/mcpconfig"
 	"{{.ModuleName}}/pkg/mcpvirtual/engine"
 	"{{.ModuleName}}/pkg/mcpvirtual/pipeline"
 )
@@ -52,7 +53,7 @@ const tfsInProgressSuffix = ".inprogress"
 const tfsPendingDownloadPrefix = ".inprogress-"
 const tfsDownloadPrivateDir = ".tfs-private"
 
-const defaultTFSCleanJobTTL = 5 * time.Minute
+const defaultTFSCleanJobTTL = mcpconfig.DefaultTFSCleanJobTTLSeconds * time.Second
 const tfsCleanJobInterval = 10 * time.Second
 
 const (
@@ -1414,14 +1415,13 @@ func tfsCleanJobTTL() time.Duration {
 	if cfg := GetConfig(); cfg != nil {
 		raw = strings.TrimSpace(cfg.Server.TFS.CleanJobTTLSeconds)
 	}
-	if raw == "" {
-		return defaultTFSCleanJobTTL
-	}
 	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
 		return d
 	}
-	if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
-		return time.Duration(seconds) * time.Second
+	if _, err := strconv.Atoi(raw); err == nil {
+		if d, err := time.ParseDuration(raw + "s"); err == nil && d > 0 {
+			return d
+		}
 	}
 	return defaultTFSCleanJobTTL
 }
@@ -1446,16 +1446,13 @@ func StartTFSCleanJob(ctx context.Context) {
 }
 
 func cleanTFSOnce(now time.Time) {
-	ttl := tfsCleanJobTTL()
-	if ttl <= 0 {
-		ttl = defaultTFSCleanJobTTL
-	}
+	cutoff := now.Add(-tfsCleanJobTTL())
 	for _, resolve := range []func() (string, error){resolveDownloadDir, resolveUploadDir} {
 		dir, err := resolve()
 		if err != nil {
 			continue
 		}
-		cleanTFSDir(dir, now.Add(-ttl))
+		cleanTFSDir(dir, cutoff)
 	}
 }
 
@@ -2261,10 +2258,8 @@ func (r *tfsDownloadResponseRecorder) completed(fileSize int64) bool {
 // These built-in REST endpoints form the "data plane" for binary file transfer,
 // separate from the JSON-RPC 2.0 "control plane" at /mcp.
 
-// HandleTFSDownload serves a binary file from the TFS download/upload staging
-// directories once.
-// Downloads use /_/tfs/download/{tool}/{filename} with a signed query token.
-// Legacy files and uploads continue to use /_/tfs/download/{id}.
+// HandleTFSDownload serves signed downloads until their retention period ends.
+// Legacy files and uploads continue to use the one-shot /_/tfs/download/{id}.
 func HandleTFSDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -2305,6 +2300,10 @@ func HandleTFSDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if named {
+		if !stat.ModTime().After(time.Now().Add(-tfsCleanJobTTL())) {
+			http.NotFound(w, r)
+			return
+		}
 		key, err := tfsDownloadKey(filepath.Dir(filepath.Dir(filePath)))
 		token := r.URL.Query().Get("token")
 		if err != nil || !hmac.Equal([]byte(token), []byte(tfsDownloadSignature(key, objectPath, stat.ModTime()))) {
@@ -2326,11 +2325,12 @@ func HandleTFSDownload(w http.ResponseWriter, r *http.Request) {
 	if attachment != "" {
 		w.Header().Set("Content-Disposition", contentDispositionAttachment(attachment))
 	}
-	if name == "" {
-		name = first
+	if named {
+		http.ServeContent(w, r, name, stat.ModTime(), f)
+		return
 	}
 	recorder := &tfsDownloadResponseRecorder{ResponseWriter: w}
-	http.ServeContent(recorder, r, name, stat.ModTime(), f)
+	http.ServeContent(recorder, r, first, stat.ModTime(), f)
 	if recorder.completed(stat.Size()) {
 		_ = f.Close()
 		removeTFSObject(filePath, objectPath)

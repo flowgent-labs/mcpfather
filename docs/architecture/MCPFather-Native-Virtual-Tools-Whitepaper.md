@@ -47,7 +47,7 @@ Uppercase MUST, MUST NOT, SHOULD, SHOULD NOT and MAY carry the meanings in [BCP 
 | Generated server | Registers tools, resolves upstream configuration and executes pipelines |
 | Agent | Discovers tools and supplies inputs |
 | MCP Relay Proxy / Server | Carries JSON-RPC across the shared queue and runs host-approved commands |
-| TFS | Stages files and serves time-bounded, one-shot download URLs |
+| TFS | Stages files and serves reusable, time-limited download URLs |
 
 ### 3. Topology and call phases
 
@@ -220,7 +220,7 @@ Inline output includes `stdout`, `stderr` and `exit_code`. MCPFather matches the
 
 Native binary handlers stream original upstream HTTP download bodies. Relay file output copies from `artifact.vm_path` and keeps the source file. Both write under `tfs/download/<tool>/<mcp_request_id>_<timestamp>.<ext>`. HTTP links use the same relative path with a signature. The native path keeps its existing extension selection from the response filename, URL and media type.
 
-The HTTP address follows `server.tfs.base_uri` or the incoming HTTP request. CLI callers can get a local file URI. A successful HTTP download consumes the file. `server.tfs.clean_job_ttl_seconds` controls expiration. Native upload tools can forward a file reference. A named `kind: http` step exposes its response as pipeline data.
+The HTTP address follows `server.tfs.base_uri` or the incoming HTTP request. CLI callers can get a local file URI. Signed downloads are reusable until `server.tfs.clean_job_ttl_seconds` expires (1800 seconds by default); expired files are removed by the cleanup job. Native upload tools can forward a file reference. A named `kind: http` step exposes its response as pipeline data.
 
 ### 8. Deployment and observability
 
@@ -271,7 +271,7 @@ Live command execution depends on the deployed Relay policy. GCP logging reads r
 | Historical virtual workflows | Run SonarQube, IQ and Nexus recipes with fixtures and check data transformation and tool results. |
 | Relay pipelines | Check generated-server discovery, named routing, executor-side environment and file output. |
 | OIDC boundaries | Check inbound token validation and scoped outbound credentials with OIDC fixtures. |
-| TFS and native forwarding | Check source bytes, extension, signed paths, one-shot retrieval, cleanup and upstream metadata. |
+| TFS and native forwarding | Check source bytes, extension, signed paths, repeated downloads, cleanup and upstream metadata. |
 | Deployment | Install a generated server image with Helm, mount test credentials in an isolated namespace and fetch a PDF through TFS. |
 
 The [use-case verifiers](../../use-cases/verifiers/README.md) describe local fixtures and deployment checks. `make test-ut` runs the unit suite. `make test-it` runs the CI integration matrix.

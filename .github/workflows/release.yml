@@ -15,17 +15,19 @@ defaults:
     shell: bash
 
 jobs:
-  publish:
-    name: Promote tested artifacts
+  prepare:
+    name: Select a release candidate
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     permissions:
       actions: read
-      contents: write
-      packages: write
-    env:
-      GOPROXY: https://proxy.golang.org,direct
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      run_id: ${{ steps.preview.outputs.run_id }}
+      attempt: ${{ steps.preview.outputs.attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,7 +65,7 @@ jobs:
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify and download artifacts from successful PR CI
+      - name: Check whether PR CI tested the merged tree
         if: steps.version.outputs.tag != ''
         id: preview
         env:
@@ -80,55 +82,81 @@ jobs:
             -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=100 \
             --jq '.workflow_runs | max_by(.run_number) | select(.status == "completed" and .conclusion == "success") | [.id,.run_attempt] | @tsv')
           if [[ -z $run ]]; then
-            echo '::error::The latest CI run for the merged PR head did not succeed.'
-            exit 1
+            echo '::notice::No matching successful PR CI run. Building and testing the merged commit.'
+            exit 0
           fi
-          read -r run_id attempt <<< "$run"
-          gh run download "$run_id" --name "preview-pr${PR_NUMBER}-${attempt}" --dir dist/preview
+          read -r CI_RUN CI_ATTEMPT <<< "$run"
+          gh run download "$CI_RUN" --name "preview-pr${PR_NUMBER}-${CI_ATTEMPT}" --dir dist/preview
+          RELEASE_TREE=$(git rev-parse 'HEAD^{tree}') CI_RUN="$CI_RUN" CI_ATTEMPT="$CI_ATTEMPT" \
+            bash .github/scripts/release-preview.sh select
 
-          provenance=dist/preview/provenance.json
-          tree=$(git rev-parse 'HEAD^{tree}')
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          jq -e --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" --arg head "$HEAD_SHA" \
-            --arg tree "$tree" --arg image "$image" --arg run "${run_id}.${attempt}" '
-            .repo == $repo and .pr == $pr and .head == $head and .tree == $tree and .image == $image and
-            (.dirty_tag == ("dirty-pr" + ($pr|tostring) + "-" + $head[0:8] + "-" + $run)) and
-            (.generator_digest | test("^sha256:[0-9a-f]{64}$")) and
-            (.server_digest | test("^sha256:[0-9a-f]{64}$")) and
-            (.chart_version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-dirty\\.[a-z0-9.]+$")) and
-            (.chart_sha256 | test("^[0-9a-f]{64}$"))' "$provenance" >/dev/null || {
-              echo '::error::Preview metadata does not match the merged tree. Update the PR against main and rerun CI before merging.'
-              exit 1
-            }
-          chart="dist/preview/mcpfather-example-$(jq -r .chart_version "$provenance").tgz"
-          printf '%s  %s\n' "$(jq -r .chart_sha256 "$provenance")" "$chart" | sha256sum --check --status
-          echo "chart=${chart}" >> "$GITHUB_OUTPUT"
+  rebuild:
+    name: Build and test the merged commit
+    needs: prepare
+    if: needs.prepare.outputs.tag != '' && needs.prepare.outputs.run_id == ''
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_sha: ${{ github.event.pull_request.merge_commit_sha }}
+
+  publish:
+    name: Promote tested artifacts
+    needs: [prepare, rebuild]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != '' &&
+      (needs.prepare.outputs.run_id != '' || needs.rebuild.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    env:
+      GOPROXY: https://proxy.golang.org,direct
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-pr${{ github.event.pull_request.number }}-${{ needs.prepare.outputs.attempt || needs.rebuild.outputs.artifact_attempt }}
+          path: dist/preview
+          run-id: ${{ needs.prepare.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify artifacts against the merged tree
+        id: preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ needs.prepare.outputs.run_id != '' && github.event.pull_request.head.sha || github.event.pull_request.merge_commit_sha }}
+          CI_RUN: ${{ needs.prepare.outputs.run_id || github.run_id }}
+          CI_ATTEMPT: ${{ needs.prepare.outputs.attempt || needs.rebuild.outputs.artifact_attempt }}
+        run: RELEASE_TREE=$(git rev-parse 'HEAD^{tree}') bash .github/scripts/release-preview.sh verify
 
       - uses: actions/setup-go@v5
-        if: steps.version.outputs.tag != ''
         with:
           go-version-file: go.mod
 
       - name: Build release CLI binaries
-        if: steps.version.outputs.tag != ''
         env:
-          VERSION: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.tag }}
         run: make build-all VERSION="$VERSION"
 
       - uses: docker/setup-buildx-action@v3
-        if: steps.version.outputs.tag != ''
 
       - uses: docker/login-action@v3
-        if: steps.version.outputs.tag != ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
       - name: Promote tested image manifests
-        if: steps.version.outputs.tag != ''
         env:
-          VERSION: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.tag }}
           RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           provenance=dist/preview/provenance.json
@@ -160,17 +188,15 @@ jobs:
           promote "${image}-example" "$(jq -r .server_digest "$provenance")"
 
       - uses: azure/setup-helm@v4
-        if: steps.version.outputs.tag != ''
         with:
           version: v3.17.0
 
       - name: Promote the tested Helm chart
-        if: steps.version.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           CHART: ${{ steps.preview.outputs.chart }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           registry="oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
           printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -197,9 +223,8 @@ jobs:
           grep -F "image: \"ghcr.io/${GITHUB_REPOSITORY,,}-example:${TAG}\"" <<< "$rendered"
 
       - name: Tag the verified merge commit
-        if: steps.version.outputs.tag != ''
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
@@ -212,10 +237,9 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        if: steps.version.outputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           overwrite_files: false
@@ -224,9 +248,8 @@ jobs:
             dist/release/*.tgz
 
       - name: Update the latest image tags
-        if: steps.version.outputs.tag != ''
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           git fetch --tags
           latest=$(git tag --list --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
