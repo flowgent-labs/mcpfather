@@ -14,7 +14,7 @@ Preview image tags use `dirty-pr<PR>-<head8>-<run>.<attempt>`. The packaged char
 
 ## Promotion
 
-Merge only after CI succeeds. If the base branch changed, update the PR and rerun CI before merging so the tested and merged trees match. Release requires the latest PR CI run to succeed and verifies the tree and checksum in its artifact. It promotes the tested image manifests and repackages the same chart with the release version. The GitHub Release includes the chart `.tgz` and cross-platform CLI binaries. Existing preview tags are retained for inspection.
+Merge only after CI succeeds. Keep the PR current with `main` to reuse its tested artifacts. If no matching successful PR CI run is found or the merged tree differs from the preview, release runs the same build, regression, and deployed-chart tests against the exact merge commit before promotion. Invalid provenance or chart checksums fail instead of falling back. Release promotes only verified image digests and republishes the tested chart with the release version. The GitHub Release includes the chart `.tgz` and cross-platform CLI binaries. Existing preview tags are retained for inspection.
 
 `refactor:` bumps major, `feat:` bumps minor, and `fix:` bumps patch. Releases are queued and use the merge commit. A push to `main` alone does not publish a release.
 
