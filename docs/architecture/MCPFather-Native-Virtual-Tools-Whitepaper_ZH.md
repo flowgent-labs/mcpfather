@@ -47,7 +47,7 @@ MCPFather 根据业务服务的 OpenAPI 文档生成 Go MCP Server，将单个 A
 | 生成的 MCP Server | 注册工具、解析上游配置并执行流水线 |
 | Agent | 发现工具并传入参数 |
 | MCP Relay Proxy / Server | 通过共享队列传递 JSON-RPC，执行宿主机批准的命令 |
-| TFS | 暂存文件，提供有时限的一次性下载地址 |
+| TFS | 暂存文件，提供有效期内可重复使用的下载地址 |
 
 ### 3. 总体拓扑与调用阶段
 
@@ -220,7 +220,7 @@ Proxy 将请求入队。宿主机 Relay 校验程序和环境变量，执行命�
 
 原生下载处理器流式写入原始 HTTP 下载内容。Relay 文件模式从 `artifact.vm_path` 复制文件并保留源文件。两种路径都写入 `tfs/download/<工具名>/<MCP 请求 ID>_<时间戳>.<后缀>`。HTTP 下载地址使用同一个相对路径并携带签名。原生下载沿用现有的响应文件名、URL 和媒体类型后缀判定。
 
-HTTP 地址依据 `server.tfs.base_uri` 或入站 HTTP 请求生成。CLI 可得到本地文件 URI。HTTP 下载成功后消费文件，`server.tfs.clean_job_ttl_seconds` 控制过期清理。原生上传工具可将文件引用转发为二进制或 multipart。命名 `kind: http` 节点向流水线提供其响应数据。
+HTTP 地址依据 `server.tfs.base_uri` 或入站 HTTP 请求生成。CLI 可得到本地文件 URI。签名地址可在 `server.tfs.clean_job_ttl_seconds` 指定的期限内重复下载，默认 1800 秒；清理任务删除过期文件。原生上传工具可将文件引用转发为二进制或 multipart。命名 `kind: http` 节点向流水线提供其响应数据。
 
 ### 8. 部署与可观测性
 
@@ -271,7 +271,7 @@ HTTP 地址依据 `server.tfs.base_uri` 或入站 HTTP 请求生成。CLI 可得
 | 历史虚拟工具 | 用 SonarQube、IQ 和 Nexus 替身验证查询、jq 转换与工具返回。 |
 | Relay 流水线 | 验证生成服务的工具发现、命名路由、执行端环境展开和文件输出。 |
 | 入口与出站 OIDC | 用 OIDC 测试提供方验证入口令牌检查和出站凭据隔离。 |
-| HTTP 与 TFS | 验证源文件内容、后缀、签名地址、一次性获取、清理及出站 MCP metadata。 |
+| HTTP 与 TFS | 验证源文件内容、后缀、签名地址、重复下载、清理及出站 MCP metadata。 |
 | 部署 | 通过 Helm 安装生成服务的镜像，在隔离 namespace 挂载测试凭据，并经 TFS 下载获准的上游 PDF。 |
 
 [用例验证入口](../../use-cases/verifiers/README.md) 分别说明本地替身、部署验证和真实服务验证。`make test-ut` 运行单测，`make test-it` 运行 CI 集成矩阵。

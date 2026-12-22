@@ -364,12 +364,13 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	secondBody, readErr := io.ReadAll(second.Body)
 	second.Body.Close()
-	if second.StatusCode != http.StatusNotFound {
-		t.Fatalf("second TFS GET status = %d, want 404", second.StatusCode)
+	if second.StatusCode != http.StatusOK || readErr != nil || string(secondBody) != logs {
+		t.Fatalf("second TFS GET = HTTP %d, body %q, error %v", second.StatusCode, secondBody, readErr)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("successful TFS download should remove its file, stat err=%v", err)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("successful TFS download should retain the file: %v", err)
 	}
 	if data, err := os.ReadFile(source); err != nil || string(data) != logs {
 		t.Fatalf("relay artifact should remain unchanged, got %q, %v", data, err)

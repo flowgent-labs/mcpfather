@@ -188,7 +188,7 @@ MCPFather solves this with a **dual-plane architecture**:
 | Plane | Protocol | Endpoint | Purpose |
 |---|---|---|---|
 | **Control** | JSON-RPC 2.0 | `/mcp` | Tool discovery, typed arguments, structured results |
-| **Data** | REST | `/_/tfs/*` | Binary file upload and one-shot download |
+| **Data** | REST | `/_/tfs/*` | Binary file upload and time-limited downloads |
 
 **How it works:**
 
@@ -201,13 +201,14 @@ MCPFather solves this with a **dual-plane architecture**:
 
 3. **Upload reverse** — The MCP client uploads a file via `POST /_/tfs/upload/{id}`, the tool invocation receives the file path, and the server forwards the binary upstream.
 
-The download filename keeps the source extension. Exclusive staging protects concurrent writes from overwriting an existing download.
+The download filename keeps the source extension. Exclusive staging protects concurrent writes from overwriting an existing download. Signed downloads can be repeated until their TTL expires (30 minutes by default). A successful GET does not reset the TTL or remove the file.
 
 **Configuration** (`config.yaml`):
 ```yaml
 server:
   tfs:
     enabled: true   # set false to disable the data plane (pure JSON-RPC mode)
+    clean_job_ttl_seconds: "1800"
 ```
 
 > The TFS REST API is part of the same HTTP server (same port) as `/mcp`. No additional ports or services needed.
@@ -473,7 +474,7 @@ start_time: "2026-12-20T01:00:00Z"
 end_time: "2026-12-20T02:00:00Z"
 ```
 
-`gcp_log_download` accepts the same query inputs. Both GCP tools select `mcp-relay-proxy` through `spec.upstream`. Set `upstream.mcp-relay-proxy.endpoint` to the relay's HTTP address. To migrate an existing config, move the URL from `middleware.command_relay_endpoint` to this upstream entry and add `spec.upstream: mcp-relay-proxy` to each relay command step. Enable `server.command.allow_gcloud_logging_read` in Relay Server's own config and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The HTTP URL is valid for one successful download within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
+`gcp_log_download` accepts the same query inputs. Both GCP tools select `mcp-relay-proxy` through `spec.upstream`. Set `upstream.mcp-relay-proxy.endpoint` to the relay's HTTP address. To migrate an existing config, move the URL from `middleware.command_relay_endpoint` to this upstream entry and add `spec.upstream: mcp-relay-proxy` to each relay command step. On Relay Server, allow `gcloud` in `server.command.allow_commands.bash`, run it under an account with Cloud Logging read permissions, and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The signed HTTP URL can be reused within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
 
 #### Upstream metadata on forwarded MCP calls
 

@@ -1197,6 +1197,11 @@ func TestTFSCleanJobTTL(t *testing.T) {
 	oldCfg := GetConfig()
 	defer SetConfig(oldCfg)
 
+	SetConfig(&Config{})
+	if got := tfsCleanJobTTL(); got != 1800*time.Second {
+		t.Fatalf("tfsCleanJobTTL = %v, want 1800s", got)
+	}
+
 	SetConfig(&Config{Server: ServerConfig{TFS: TFSConfig{CleanJobTTLSeconds: "30s"}}})
 	if got := tfsCleanJobTTL(); got != 30*time.Second {
 		t.Fatalf("tfsCleanJobTTL = %v, want 30s", got)
@@ -1294,7 +1299,70 @@ func TestOpenTFSDownloadReservesUniqueNames(t *testing.T) {
 	}
 }
 
-func TestHandleTFSDownloadOneShotAfterSuccessfulGET(t *testing.T) {
+func TestHandleSignedTFSDownloadRetainsFileUntilTTL(t *testing.T) {
+	oldCfg := GetConfig()
+	t.Setenv("HOME", t.TempDir())
+	LoadConfig("{{.ServiceName}}")
+	defer SetConfig(oldCfg)
+
+	const payload = "upstream file contents"
+	info, err := saveTFSDownload(t.Context(), strings.NewReader(payload), "report.bin", "download", "application/octet-stream", 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, err := os.Stat(info.filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rec := httptest.NewRecorder()
+		HandleTFSDownload(rec, httptest.NewRequest(http.MethodGet, info.tfsPath, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != payload {
+			t.Fatalf("download = HTTP %d, body %q", rec.Code, rec.Body.String())
+		}
+	}
+	objectPath, _, _ := strings.Cut(strings.TrimPrefix(info.tfsPath, "/_/tfs/download/"), "?")
+	cleanTFSOnce(stat.ModTime().Add(1799 * time.Second))
+	if _, err := os.Stat(info.filePath); err != nil {
+		t.Fatalf("cleanup before TTL removed the file: %v", err)
+	}
+	if _, ok := tfsDownloadMeta.Load(objectPath); !ok {
+		t.Fatal("download metadata should survive until TTL")
+	}
+	SetConfig(&Config{Server: ServerConfig{TFS: TFSConfig{CleanJobTTLSeconds: "1"}}})
+	old := time.Now().Add(-2 * time.Second)
+	if err := os.Chtimes(info.filePath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	expired, err := os.Stat(info.filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := tfsDownloadKey(filepath.Dir(filepath.Dir(info.filePath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsignedPath, _, _ := strings.Cut(info.tfsPath, "?")
+	expiredPath := unsignedPath + "?token=" + tfsDownloadSignature(key, objectPath, expired.ModTime())
+	rec := httptest.NewRecorder()
+	HandleTFSDownload(rec, httptest.NewRequest(http.MethodGet, expiredPath, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expired URL before cleanup = HTTP %d, want 404", rec.Code)
+	}
+	if _, err := os.Stat(info.filePath); err != nil {
+		t.Fatalf("expired GET should leave deletion to the cleanup job: %v", err)
+	}
+	SetConfig(&Config{})
+	cleanTFSOnce(stat.ModTime().Add(1801 * time.Second))
+	if _, err := os.Stat(info.filePath); !os.IsNotExist(err) {
+		t.Fatalf("cleanup after TTL should remove the file: %v", err)
+	}
+	if _, ok := tfsDownloadMeta.Load(objectPath); ok {
+		t.Fatal("cleanup after TTL should remove the metadata")
+	}
+}
+
+func TestHandleLegacyTFSDownloadOneShotAfterSuccessfulGET(t *testing.T) {
 	oldCfg := GetConfig()
 	t.Setenv("HOME", t.TempDir())
 	LoadConfig("{{.ServiceName}}")

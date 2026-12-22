@@ -19,6 +19,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	mcputils "{{ .ModuleName }}/pkg/helpers"
 	mcpcli "{{ .ModuleName }}/pkg/mcpcli"
+	"{{ .ModuleName }}/pkg/mcpconfig"
 	mcpserver "{{ .ModuleName }}/pkg/mcpserver"
 )
 
@@ -195,7 +196,7 @@ func printDefaultConfigYAML() {
 	fmt.Println("    # Empty means auto-detect from the inbound /mcp request Host/X-Forwarded-* headers.")
 	fmt.Println("    base_uri: \"\"")
 	fmt.Println("    # Completed temporary files older than this are removed by the background clean job.")
-	fmt.Println("    clean_job_ttl_seconds: \"5m\"")
+	fmt.Printf("    clean_job_ttl_seconds: \"%d\"\n", mcpconfig.DefaultTFSCleanJobTTLSeconds)
 	fmt.Println()
 	fmt.Println("# ---- Logging ----")
 	fmt.Println("logging:")

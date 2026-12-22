@@ -538,6 +538,11 @@ func TestGenerator_PrintDefaultConfigIncludesHTTPMiddlewareProfiles(t *testing.T
 	}
 
 	var config struct {
+		Server struct {
+			TFS struct {
+				CleanJobTTLSeconds string `yaml:"clean_job_ttl_seconds"`
+			} `yaml:"tfs"`
+		} `yaml:"server"`
 		Middleware struct {
 			HTTPClientPool map[string]struct {
 				MaxIdleConns    int    `yaml:"max_idle_conns"`
@@ -553,6 +558,9 @@ func TestGenerator_PrintDefaultConfigIncludesHTTPMiddlewareProfiles(t *testing.T
 	}
 	if err := yaml.Unmarshal(output, &config); err != nil {
 		t.Fatalf("default config is not valid YAML: %v\n%s", err, output)
+	}
+	if got := config.Server.TFS.CleanJobTTLSeconds; got != "1800" {
+		t.Fatalf("default TFS retention = %q, want 1800 seconds", got)
 	}
 
 	poolWant := map[string]struct {
@@ -2559,10 +2567,7 @@ func TestMcpclientSh_DownloadPathArgNoRequestBody(t *testing.T) {
 	}
 }
 
-// TestMcpclientSh_DownloadURLIsOneShot verifies the full shell-client path:
-// mcpclient.sh calls a binary download tool, receives a TFS URL, the first
-// GET returns the file and removes it, and a second GET returns 404.
-func TestMcpclientSh_DownloadURLIsOneShot(t *testing.T) {
+func TestMcpclientSh_DownloadURLCanBeReused(t *testing.T) {
 	const attachmentBody = "fake-attachment-pdf"
 
 	mock := NewCoreMockService()
@@ -2613,17 +2618,18 @@ func TestMcpclientSh_DownloadURLIsOneShot(t *testing.T) {
 	if string(body) != attachmentBody {
 		t.Fatalf("first TFS GET body = %q, want %q", string(body), attachmentBody)
 	}
-	if _, err := os.Stat(localPath); !os.IsNotExist(err) {
-		t.Fatalf("successful TFS GET should delete tmp file, stat err=%v", err)
+	if _, err := os.Stat(localPath); err != nil {
+		t.Fatalf("successful TFS GET should retain the file: %v", err)
 	}
 
 	second, err := http.Get(downloadURL)
 	if err != nil {
 		t.Fatalf("second TFS GET failed: %v", err)
 	}
+	secondBody, readErr := io.ReadAll(second.Body)
 	second.Body.Close()
-	if second.StatusCode != http.StatusNotFound {
-		t.Fatalf("second TFS GET status = %d, want 404", second.StatusCode)
+	if second.StatusCode != http.StatusOK || readErr != nil || string(secondBody) != attachmentBody {
+		t.Fatalf("second TFS GET = HTTP %d, body %q, error %v", second.StatusCode, secondBody, readErr)
 	}
 }
 
@@ -3212,9 +3218,17 @@ func TestE2E_Core_BinaryContentType(t *testing.T) {
 
 	dir := genProject(t, "downloadReport", "")
 	homeDir := t.TempDir()
-
 	cleanup, baseURL := startCoreForwardTestServer(t, dir, mock.server.URL, homeDir, "", "")
 	defer cleanup()
+
+	t.Run("generated TFS retention tests", func(t *testing.T) {
+		cmd := exec.Command("go", "test", "-count=1", "./pkg/helpers", "-run", "^Test(TFSCleanJobTTL|HandleSignedTFSDownloadRetainsFileUntilTTL)$")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), testBuildEnv(t)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("generated TFS retention tests: %v\n%s", err, out)
+		}
+	})
 
 	result := callNativeTool(t, baseURL, "DownloadReport", map[string]interface{}{})
 	data := mustDownloadResult(t, result)
@@ -3252,16 +3266,17 @@ func TestE2E_Core_BinaryContentType(t *testing.T) {
 		if !bytes.Equal(body, []byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05}) {
 			t.Fatalf("download url body = %v, want original binary payload", body)
 		}
-		if _, err := os.Stat(localPath); !os.IsNotExist(err) {
-			t.Fatalf("download file should be removed after one GET, stat err=%v", err)
+		if _, err := os.Stat(localPath); err != nil {
+			t.Fatalf("download file should be retained after GET: %v", err)
 		}
 		resp2, err := http.Get(downloadURL)
 		if err != nil {
 			t.Fatalf("failed second GET returned download url %s: %v", downloadURL, err)
 		}
+		secondBody, readErr := io.ReadAll(resp2.Body)
 		resp2.Body.Close()
-		if resp2.StatusCode != http.StatusNotFound {
-			t.Fatalf("second download URL GET status = %d, want 404", resp2.StatusCode)
+		if resp2.StatusCode != http.StatusOK || readErr != nil || !bytes.Equal(secondBody, body) {
+			t.Fatalf("second download URL GET = HTTP %d, body %v, error %v", resp2.StatusCode, secondBody, readErr)
 		}
 	}
 }

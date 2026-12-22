@@ -7,6 +7,10 @@
 // The JSON Schema is derived automatically via reflection.
 package mcpconfig
 
+import "strconv"
+
+const DefaultTFSCleanJobTTLSeconds = 1800
+
 // ---- top-level config ----
 
 // Config is the root configuration for the MCP server.
@@ -274,7 +278,7 @@ func DefaultConfig() *Config {
 			TFS: TFSConfig{
 				Enabled:            true,
 				BaseURI:            "",
-				CleanJobTTLSeconds: "5m",
+				CleanJobTTLSeconds: strconv.Itoa(DefaultTFSCleanJobTTLSeconds),
 			},
 		},
 		Upstream: map[string]UpstreamEntryConfig{
