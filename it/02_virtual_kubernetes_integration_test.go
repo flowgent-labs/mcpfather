@@ -1,8 +1,11 @@
 package tests
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +20,7 @@ import (
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/config"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/engine"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -31,14 +35,20 @@ type kubernetesInvocation struct {
 	Kubeconfig   string
 	KubeLogLevel string
 	FixtureLabel string
+	Stdin        string
 }
 
 var fixtureRelayVariable = regexp.MustCompile(`\$\$|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*`)
 
-func kubernetesFixtureOutput(args []string) json.RawMessage {
+func kubernetesFixtureOutput(args []string, stdin []byte) json.RawMessage {
 	switch {
 	case slices.Contains(args, "--dry-run=client"):
-		return json.RawMessage(`{"apiVersion":"flink.apache.org/v1beta1","kind":"FlinkDeployment","metadata":{"name":"stream.v2","namespace":"flink"},"spec":{"job":{"state":"running"}}}`)
+		var resource map[string]any
+		if err := yaml.Unmarshal(stdin, &resource); err != nil {
+			return json.RawMessage(`null`)
+		}
+		data, _ := json.Marshal(resource)
+		return data
 	case slices.Contains(args, "--field-selector=metadata.name=session"):
 		return json.RawMessage(`{"items":[{"metadata":{"name":"session"},"spec":{}}]}`)
 	case slices.Contains(args, "--field-selector=metadata.name=stream.v2"):
@@ -66,14 +76,18 @@ func TestScenario_KubernetesRelayProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := os.Args[3:]
+	stdin, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeErr := json.NewEncoder(logFile).Encode(kubernetesInvocation{
 		Args: args, Kubeconfig: os.Getenv("KUBECONFIG"), KubeLogLevel: os.Getenv("KUBE_LOG_LEVEL"),
-		FixtureLabel: os.Getenv("RELAY_FIXTURE_LABEL"),
+		FixtureLabel: os.Getenv("RELAY_FIXTURE_LABEL"), Stdin: string(stdin),
 	})
 	if closeErr := logFile.Close(); closeErr != nil || writeErr != nil {
 		t.Fatalf("write fixture trace: %v, close: %v", writeErr, closeErr)
 	}
-	if _, err := os.Stdout.Write(kubernetesFixtureOutput(args)); err != nil {
+	if _, err := os.Stdout.Write(kubernetesFixtureOutput(args, stdin)); err != nil {
 		t.Fatal(err)
 	}
 	os.Exit(0)
@@ -210,6 +224,13 @@ func startKubernetesRelayFixture(t *testing.T, trace string) string {
 		args := append([]string{"-test.run=^TestScenario_KubernetesRelayProcess$", "--", req.Params.Command}, req.Params.Args...)
 		cmd := exec.CommandContext(r.Context(), exe, args...)
 		cmd.Env = env
+		stdin, err := base64.StdEncoding.DecodeString(req.Params.StdinBase64)
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "invalid stdin", http.StatusBadRequest)
+			return
+		}
+		cmd.Stdin = bytes.NewReader(stdin)
 		stdout, err := cmd.Output()
 		if err != nil {
 			t.Error(err)
@@ -431,7 +452,7 @@ func TestScenario_FlinkLifecycleTools(t *testing.T) {
 			t.Fatalf("Flink diagnostics should be registered, got %d tools", len(tools))
 		}
 	})
-	t.Run("fixed manifest and namespace", func(t *testing.T) {
+	t.Run("dynamic manifest and scoped namespace", func(t *testing.T) {
 		cfg := loadKubernetesTools(t, flinkLifecycleExample)
 		enabled := true
 		for i := range cfg.VirtualTools {
@@ -440,37 +461,49 @@ func TestScenario_FlinkLifecycleTools(t *testing.T) {
 			}
 		}
 		tools, trace := kubernetesFixtureTools(t, cfg)
-		const manifest = "--filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml"
+		const manifest = "apiVersion: flink.apache.org/v1beta1\nkind: FlinkDeployment\nmetadata:\n  name: stream.v2\n  namespace: flink\nspec:\n  job:\n    state: running\n"
+		const validated = `{"apiVersion":"flink.apache.org/v1beta1","kind":"FlinkDeployment","metadata":{"name":"stream.v2","namespace":"flink"},"spec":{"job":{"state":"running"}}}`
+		encode := func(value string) string { return base64.StdEncoding.EncodeToString([]byte(value)) }
 		var want []kubernetesInvocation
-		for _, operation := range []string{"apply", "delete"} {
-			tool := tools["k8s_flink_deployment_"+operation]
+		add := func(stdin string, args ...string) {
+			want = append(want, kubernetesInvocation{
+				Args: append([]string{"kubectl", "--namespace=flink"}, args...), Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1", Stdin: stdin,
+			})
+		}
+		apply := tools["k8s_flink_deployment_apply"]
+		remove := tools["k8s_flink_deployment_delete"]
+		for _, tool := range []pipeline.VirtualToolEntry{apply, remove} {
 			if tool.Handler == nil || tool.Annotations["readOnlyHint"] != false || tool.Annotations["destructiveHint"] != true {
-				t.Fatalf("unexpected registration for %s: %#v", operation, tool.Annotations)
-			}
-			if _, err := tool.Handler(t.Context(), map[string]any{"namespace": "default"}); err == nil {
-				t.Fatal("expected unconfigured lifecycle namespace to fail")
-			}
-			if _, err := tool.Handler(t.Context(), map[string]any{"namespace": "flink", "path": "other.yaml"}); err == nil {
-				t.Fatal("expected manifest path override to fail")
-			}
-			_, err := tool.Handler(t.Context(), map[string]any{"namespace": "flink"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			mutation := []string{"apply", manifest}
-			if operation == "delete" {
-				mutation = []string{"delete", "flinkdeployments.flink.apache.org/stream.v2", "--ignore-not-found=true", "--wait=false"}
-			}
-			for _, args := range [][]string{
-				{"--request-timeout=25s", "create", manifest, "--dry-run=client", "-o", "json"},
-				{"--request-timeout=15s", "get", "flinkdeployments.flink.apache.org", "--field-selector=metadata.name=stream.v2", "-o", "json"},
-				append([]string{"--request-timeout=25s"}, mutation...),
-			} {
-				want = append(want, kubernetesInvocation{
-					Args: append([]string{"kubectl", "--namespace=flink"}, args...), Kubeconfig: relayFixtureKubeconfig(trace), KubeLogLevel: "1",
-				})
+				t.Fatalf("unexpected lifecycle registration: %s %#v", tool.Name, tool.Annotations)
 			}
 		}
+		for _, input := range []map[string]any{
+			{"namespace": "default", "manifest_stdin_base64": encode(manifest)},
+			{"path": "other.yaml", "manifest_stdin_base64": encode(manifest)},
+			{"manifest_stdin_base64": "A==="},
+			{},
+		} {
+			if _, err := apply.Handler(t.Context(), input); err == nil {
+				t.Errorf("accepted invalid apply input: %v", input)
+			}
+		}
+		if _, err := apply.Handler(t.Context(), map[string]any{"manifest_stdin_base64": encode(strings.Replace(manifest, "kind: FlinkDeployment", "kind: ConfigMap", 1))}); err == nil {
+			t.Fatal("expected non-Flink manifest to fail")
+		}
+		badManifest := strings.Replace(manifest, "kind: FlinkDeployment", "kind: ConfigMap", 1)
+		add(badManifest, "--request-timeout=25s", "create", "-f", "-", "--dry-run=client", "-o", "json")
+		if _, err := apply.Handler(t.Context(), map[string]any{"manifest_stdin_base64": encode(manifest)}); err != nil {
+			t.Fatal(err)
+		}
+		add(manifest, "--request-timeout=25s", "create", "-f", "-", "--dry-run=client", "-o", "json")
+		lookup := []string{"--request-timeout=15s", "get", "flinkdeployments.flink.apache.org", "--field-selector=metadata.name=stream.v2", "-o", "json"}
+		add("", lookup...)
+		add(validated, "--request-timeout=25s", "apply", "-f", "-")
+		if _, err := remove.Handler(t.Context(), map[string]any{"name": "stream.v2"}); err != nil {
+			t.Fatal(err)
+		}
+		add("", lookup...)
+		add("", "--request-timeout=25s", "delete", "flinkdeployments.flink.apache.org/stream.v2", "--ignore-not-found=true", "--wait=false")
 		if got := kubernetesTrace(t, trace); !reflect.DeepEqual(got, want) {
 			t.Fatalf("CLI invocations = %#v, want %#v", got, want)
 		}

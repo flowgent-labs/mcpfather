@@ -24,8 +24,17 @@
       "additionalProperties": false,
       "else": {
         "not": {
-          "required": [
-            "filename"
+          "anyOf": [
+            {
+              "required": [
+                "filename"
+              ]
+            },
+            {
+              "required": [
+                "stream"
+              ]
+            }
           ]
         }
       },
@@ -58,6 +67,10 @@
         },
         "path": {
           "minLength": 1,
+          "type": "string"
+        },
+        "stream": {
+          "const": "stdout",
           "type": "string"
         },
         "workdir": {
@@ -156,6 +169,11 @@
           ],
           "type": "string"
         },
+        "stdin_base64": {
+          "description": "Single-line Base64 input or a scalar template resolving to it. Decoded stdin is limited to 64 KiB and passed directly to the executable.",
+          "maxLength": 87384,
+          "type": "string"
+        },
         "timeout": {
           "default": "60s",
           "minLength": 1,
@@ -205,6 +223,11 @@
               ]
             },
             "then": {
+              "not": {
+                "required": [
+                  "stream"
+                ]
+              },
               "required": [
                 "workdir"
               ]

@@ -1,0 +1,130 @@
+server:
+  auth:
+    oidc:
+      enabled: false
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+upstream:
+  mcp-relay-proxy:
+    endpoint: http://127.0.0.1:8080/
+
+native_tools: {}
+
+virtual_tools:
+  - name: gcp_bq_select_ddl
+    description: Read one BigQuery table's metadata and DDL without executing the returned DDL.
+    annotations: &read_only {readOnlyHint: true}
+    input_schema:
+      type: object
+      required: &bq_required [project_id, dataset, table_name]
+      properties: &bq_table
+        project_id: {type: string, enum: [&bq_dev_project xxx-12345-platdev, xxx-12345-platuat]}
+        dataset: {type: string, enum: [&bq_dev_dataset etl_dev, etl_uat]}
+        table_name: {type: string, maxLength: 1024, pattern: '^[a-zA-Z0-9_-]+$'}
+      additionalProperties: false
+    pipeline:
+      - id: rows
+        kind: command
+        spec: &bq_command
+          mode: jsonrpc2
+          upstream: mcp-relay-proxy
+          command: gcloud
+          parse: json
+          args:
+            - &alpha alpha
+            - &bq bq
+            - &bq_query query
+            - &bq_project '--project={{.input.project_id}}'
+            - &bq_format --format=json
+            - &bq_quiet --quiet
+            - &bq_dialect --no-use-legacy-sql
+            - &arg_end --
+            - >-
+              SELECT * FROM `{{.input.project_id}}`.`{{.input.dataset}}`.INFORMATION_SCHEMA.TABLES
+              WHERE table_name = '{{.input.table_name}}' LIMIT 1
+      - &return_rows
+        id: done
+        kind: return
+        spec:
+          from: $rows
+          expr: |
+            if .exit_code != 0 then error(.stderr | if . == "" then "BigQuery query failed" else . end)
+            elif .truncated == true then error("query exceeded the inline output limit")
+            elif (.stdout | type) != "array" then error("expected a JSON array from BigQuery")
+            else .stdout end
+
+  - name: gcp_bq_select_group
+    description: Count rows by trace_id, version_id and business_date, ordered by descending version_id.
+    annotations: *read_only
+    input_schema:
+      type: object
+      required: *bq_required
+      properties: &bq_limited
+        <<: *bq_table
+        limit: {type: integer, minimum: 1, maximum: 200, default: 10}
+      additionalProperties: false
+    pipeline:
+      - id: rows
+        kind: command
+        spec:
+          <<: *bq_command
+          args: &bq_group_args
+            - *alpha
+            - *bq
+            - *bq_query
+            - *bq_project
+            - *bq_format
+            - *bq_quiet
+            - *bq_dialect
+            - *arg_end
+            - >-
+              SELECT trace_id, version_id, business_date, count(1) AS row_count
+              FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}`
+              GROUP BY ALL ORDER BY version_id DESC LIMIT {{.input.limit}}
+      - *return_rows
+
+  - name: gcp_bq_select_group_platdev
+    description: Count rows by trace_id, version_id and business_date in the configured platdev dataset.
+    annotations: *read_only
+    input_schema: &bq_platdev_input
+      type: object
+      required: *bq_required
+      properties:
+        <<: *bq_limited
+        project_id: {type: string, enum: [*bq_dev_project], default: *bq_dev_project}
+        dataset: {type: string, enum: [*bq_dev_dataset], default: *bq_dev_dataset}
+      additionalProperties: false
+    pipeline:
+      - id: rows
+        kind: command
+        spec:
+          <<: *bq_command
+          args: *bq_group_args
+      - *return_rows
+
+  - name: gcp_bq_select_top_platdev
+    description: Read up to limit rows from the configured platdev dataset, in unspecified order.
+    annotations: *read_only
+    input_schema: *bq_platdev_input
+    pipeline:
+      - id: rows
+        kind: command
+        spec:
+          <<: *bq_command
+          args:
+            - *alpha
+            - *bq
+            - *bq_query
+            - *bq_project
+            - *bq_format
+            - *bq_quiet
+            - *bq_dialect
+            - *arg_end
+            - >-
+              SELECT * FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}` LIMIT {{.input.limit}}
+      - *return_rows

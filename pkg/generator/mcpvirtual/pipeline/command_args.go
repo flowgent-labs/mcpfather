@@ -81,9 +81,9 @@ func validateCommandSubcommands(command string, args []string) error {
 		if subcommand == "" {
 			subcommand = arg
 			switch name + " " + subcommand {
-			case "gcloud compute", "gcloud container", "egctl config":
+			case "gcloud alpha", "gcloud compute", "gcloud container", "egctl config":
 				words = 3
-			case "gcloud logging", "gcloud projects":
+			case "gcloud logging", "gcloud projects", "gcloud storage":
 				words = 2
 			}
 		}
@@ -116,6 +116,9 @@ func renderCommandArg(template string, resolve func(string) (string, error), aft
 		return "", err
 	}
 	if !afterDelimiter && template == "--" {
+		return template, nil
+	}
+	if template == "-" {
 		return template, nil
 	}
 	if !strings.Contains(template, "{{") && !strings.HasPrefix(template, "-") {

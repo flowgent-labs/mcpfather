@@ -15,31 +15,35 @@ import (
 )
 
 const (
-	CommandMethod                = "vtools/cmd/exec"
-	CommandInlineMaxBytes        = 1 << 20
-	CommandFileMaxBytes    int64 = 128 << 20
-	CommandUpstreamPattern       = `^[A-Za-z0-9_-]+$`
+	CommandMethod                     = "vtools/cmd/exec"
+	CommandInlineMaxBytes             = 1 << 20
+	CommandStdinMaxBytes              = 64 << 10
+	CommandStdinMaxEncodedBytes       = (CommandStdinMaxBytes + 2) / 3 * 4
+	CommandFileMaxBytes         int64 = 128 << 20
+	CommandUpstreamPattern            = `^[A-Za-z0-9_-]+$`
 )
 
 var commandUpstreamName = regexp.MustCompile(CommandUpstreamPattern)
 
 // CommandSpec is the YAML spec for a command step.
 type CommandSpec struct {
-	Shell      string            `yaml:"shell,omitempty"`
-	Mode       string            `yaml:"mode,omitempty"`
-	Upstream   string            `yaml:"upstream,omitempty"`
-	Command    string            `yaml:"command" schema:"required"`
-	Args       []string          `yaml:"args,omitempty"`
-	Timeout    string            `yaml:"timeout,omitempty"`
-	Parse      string            `yaml:"parse,omitempty"`
-	Env        map[string]string `yaml:"env,omitempty"`
-	WorkingDir string            `yaml:"working_dir,omitempty"`
-	OutputMode string            `yaml:"output_mode,omitempty"`
-	Output     CommandOutput     `yaml:"output,omitempty"`
+	Shell       string            `yaml:"shell,omitempty"`
+	Mode        string            `yaml:"mode,omitempty"`
+	Upstream    string            `yaml:"upstream,omitempty"`
+	Command     string            `yaml:"command" schema:"required"`
+	Args        []string          `yaml:"args,omitempty"`
+	StdinBase64 string            `yaml:"stdin_base64,omitempty"`
+	Timeout     string            `yaml:"timeout,omitempty"`
+	Parse       string            `yaml:"parse,omitempty"`
+	Env         map[string]string `yaml:"env,omitempty"`
+	WorkingDir  string            `yaml:"working_dir,omitempty"`
+	OutputMode  string            `yaml:"output_mode,omitempty"`
+	Output      CommandOutput     `yaml:"output,omitempty"`
 }
 
 type CommandOutput struct {
 	Mode     string `yaml:"mode,omitempty"`
+	Stream   string `yaml:"stream,omitempty"`
 	Path     string `yaml:"path,omitempty"`
 	Workdir  string `yaml:"workdir,omitempty"`
 	MaxBytes int64  `yaml:"max_bytes,omitempty"`
@@ -129,6 +133,11 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 	if _, err := RenderCommandArgs(spec.Args, func(string) (string, error) { return "x", nil }); err != nil {
 		return CommandSpec{}, 0, err
 	}
+	if spec.StdinBase64 != "" {
+		if _, err := ExpandCommandTemplate(spec.StdinBase64, func(string) (string, error) { return "", nil }); err != nil {
+			return CommandSpec{}, 0, fmt.Errorf("spec.stdin_base64: %w", err)
+		}
+	}
 	for name, value := range spec.Env {
 		if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(value, 0) {
 			return CommandSpec{}, 0, fmt.Errorf("invalid spec.env entry %q", name)
@@ -157,6 +166,9 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 }
 
 func (o *CommandOutput) normalize(allowTFS bool) error {
+	if o.Stream != "" && (o.Stream != "stdout" || o.Mode != "file" || !allowTFS) {
+		return fmt.Errorf("spec.output.stream must be stdout and requires jsonrpc2 file output")
+	}
 	switch o.Mode {
 	case "", "inline":
 		o.Mode = "inline"
@@ -271,18 +283,20 @@ type CommandRequest struct {
 }
 
 type CommandParams struct {
-	Shell      string               `json:"shell"`
-	Command    string               `json:"command"`
-	Args       []string             `json:"args"`
-	Timeout    string               `json:"timeout"`
-	Parse      string               `json:"parse"`
-	Env        map[string]string    `json:"env,omitempty"`
-	WorkingDir string               `json:"working_dir,omitempty"`
-	Output     CommandRequestOutput `json:"output"`
+	Shell       string               `json:"shell"`
+	Command     string               `json:"command"`
+	Args        []string             `json:"args"`
+	StdinBase64 string               `json:"stdin_base64,omitempty"`
+	Timeout     string               `json:"timeout"`
+	Parse       string               `json:"parse"`
+	Env         map[string]string    `json:"env,omitempty"`
+	WorkingDir  string               `json:"working_dir,omitempty"`
+	Output      CommandRequestOutput `json:"output"`
 }
 
 type CommandRequestOutput struct {
 	Mode     string `json:"mode"`
+	Stream   string `json:"stream,omitempty"`
 	Path     string `json:"path,omitempty"`
 	MaxBytes int64  `json:"max_bytes,omitempty"`
 }
@@ -303,6 +317,7 @@ type CommandResult struct {
 }
 
 type CommandArtifact struct {
+	Stream     string `json:"stream,omitempty"`
 	HostPath   string `json:"host_path,omitempty"`
 	VMPath     string `json:"vm_path"`
 	LineCount  int64  `json:"line_count"`

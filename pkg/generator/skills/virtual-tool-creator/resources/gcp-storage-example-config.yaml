@@ -1,0 +1,110 @@
+server:
+  auth:
+    oidc:
+      enabled: false
+  tfs:
+    enabled: true
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+upstream:
+  mcp-relay-proxy:
+    endpoint: http://127.0.0.1:8080/
+
+native_tools: {} # Set expose to select native tools.
+
+virtual_tools:
+  - name: gcp_gs_cat
+    description: Preview up to 64 KiB of a single GCS text object, such as manifest.json or deployed.json.
+    annotations: &read_only {readOnlyHint: true}
+    input_schema: &gcs_object_input
+      type: object
+      required: [uri]
+      properties:
+        uri:
+          type: string
+          description: Exact gs://bucket/object URI; wildcards, generation selectors, and bucket-only paths are not allowed.
+          maxLength: 1250
+          pattern: '^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/([^/\x00-\x1f*?\[\]#]+/)*[^/\x00-\x1f*?\[\]#]+$'
+      additionalProperties: false
+    pipeline:
+      - id: object
+        kind: command
+        spec: &gcs_cat
+          <<: &gcloud
+            mode: jsonrpc2
+            upstream: mcp-relay-proxy
+            command: gcloud
+          args: [storage, cat, --range=0-65536, --, '{{.input.uri}}']
+      - &return_gcs_text
+        id: done
+        kind: return
+        spec:
+          from: $object
+          expr: |
+            if .exit_code != 0 then error(.stderr | if . == "" then "gcloud storage cat failed" else . end)
+            elif (.truncated == true or (.stdout | utf8bytelength > 65536))
+            then error("object exceeds 64 KiB; use the matching GCS download tool")
+            else .stdout end
+
+  - name: gcp_gs_download
+    description: Download a single GCS object, including binary files, and return signed TFS artifact metadata instead of inline content.
+    annotations: *read_only
+    input_schema: *gcs_object_input
+    pipeline:
+      - id: object
+        kind: command
+        spec: &gcs_download
+          <<: *gcloud
+          timeout: 5m
+          args: [storage, cp, --quiet, --verbosity=error, --, '{{.input.uri}}', '-']
+          output: {mode: file, stream: stdout}
+      - &return_gcs_artifact
+        id: done
+        kind: return
+        spec: {from: $object.artifact}
+
+  - name: gcp_gs_cat_etl_platdev
+    description: Preview a small ETL text object in the platdev bucket gs://xxx-etl-dev.
+    annotations: *read_only
+    input_schema: &etl_object_input
+      type: object
+      required: [object]
+      properties:
+        object:
+          type: string
+          description: Exact object path relative to the fixed bucket, such as jobs/deployed.json. Do not include a bucket URI or wildcards.
+          maxLength: 1024
+          pattern: '^([^/:\x00-\x1f*?\[\]#]+/)*[^/:\x00-\x1f*?\[\]#]+$'
+      additionalProperties: false
+    pipeline:
+      - &etl_platdev_uri
+        id: uri
+        kind: jq
+        spec:
+          from: $input
+          vars: {bucket: 'gs://xxx-etl-dev'}
+          expr: '$bucket + "/" + .object'
+      - id: object
+        kind: command
+        spec:
+          <<: *gcs_cat
+          args: [storage, cat, --range=0-65536, --, '{{.uri}}']
+      - *return_gcs_text
+
+  - name: gcp_gs_download_etl_platdev
+    description: Download an ETL object from the platdev bucket gs://xxx-etl-dev and return signed TFS artifact metadata.
+    annotations: *read_only
+    input_schema: *etl_object_input
+    pipeline:
+      - *etl_platdev_uri
+      - id: object
+        kind: command
+        spec:
+          <<: *gcs_download
+          args: [storage, cp, --quiet, --verbosity=error, --, '{{.uri}}', '-']
+      - *return_gcs_artifact
