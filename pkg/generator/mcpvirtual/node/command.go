@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
@@ -21,6 +23,27 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 	spec, timeout, err := step.Spec.Command.Normalize()
 	if err != nil {
 		return nil, err
+	}
+	var stdin string
+	if spec.StdinBase64 != "" {
+		stdin, err = pipeline.ExpandCommandTemplate(spec.StdinBase64, func(name string) (string, error) {
+			value, err := rctx.ResolvePath("$" + name)
+			if err != nil {
+				return "", err
+			}
+			encoded, ok := value.(string)
+			if !ok || len(encoded) > pipeline.CommandStdinMaxEncodedBytes {
+				return "", errors.New("expected a bounded Base64 string")
+			}
+			return encoded, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("spec.stdin_base64: %w", err)
+		}
+	}
+	data, err := decodeCommandStdin(stdin)
+	if err != nil {
+		return nil, fmt.Errorf("spec.stdin_base64: %w", err)
 	}
 	id := rand.Text()
 	args, err := pipeline.RenderCommandArgs(spec.Args, func(name string) (string, error) {
@@ -64,13 +87,27 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if spec.Mode == "jsonrpc2" {
-		return runCommandRPC(ctx, transport, spec, args, id, path, localName)
+		return runCommandRPC(ctx, transport, spec, args, stdin, id, path, localName)
 	}
-	return runCommandDirect(ctx, spec, args, localName)
+	return runCommandDirect(ctx, spec, args, data, localName)
 }
 
-func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []string, path string) (any, error) {
+func decodeCommandStdin(encoded string) ([]byte, error) {
+	if len(encoded) > pipeline.CommandStdinMaxEncodedBytes || strings.ContainsAny(encoded, "\r\n") {
+		return nil, errors.New("expected single-line Base64 encoding no more than 64 KiB of data")
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(data) > pipeline.CommandStdinMaxBytes {
+		return nil, errors.New("invalid Base64 or decoded stdin exceeds 64 KiB")
+	}
+	return data, nil
+}
+
+func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []string, stdin []byte, path string) (any, error) {
 	cmd := exec.CommandContext(ctx, spec.Command, args...)
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	cmd.Dir = spec.WorkingDir
 	if len(spec.Env) > 0 {
 		cmd.Env = cmd.Environ()
@@ -127,7 +164,7 @@ func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []str
 	return inlineCommandResult(exitCode, stdout.Bytes(), stderr.String(), spec.Parse, output.truncated), nil
 }
 
-func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, id, relayPath, localName string) (any, error) {
+func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, stdin, id, relayPath, localName string) (any, error) {
 	if transport == nil {
 		return nil, newCommandError("transport", -1, "", "", errors.New("set spec.upstream or register a command transport"))
 	}
@@ -141,11 +178,12 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 		fileOperation = "copy"
 	}
 	params := pipeline.CommandParams{
-		Shell: spec.Shell, Command: spec.Command, Args: args, Timeout: spec.Timeout, Parse: spec.Parse,
+		Shell: spec.Shell, Command: spec.Command, Args: args, StdinBase64: stdin, Timeout: spec.Timeout, Parse: spec.Parse,
 		Env: maps.Clone(spec.Env), WorkingDir: spec.WorkingDir, Output: pipeline.CommandRequestOutput{Mode: spec.Output.Mode},
 	}
 	if spec.Output.Mode == "file" {
 		params.Output.Path, params.Output.MaxBytes = relayPath, spec.Output.MaxBytes
+		params.Output.Stream = spec.Output.Stream
 	}
 	resp, err := transport.Send(ctx, pipeline.CommandRequest{
 		JSONRPC: "2.0", ID: id, Method: pipeline.CommandMethod, Params: params,
@@ -188,6 +226,16 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 		return nil, newCommandError(fileOperation, result.ExitCode, limitCommandText(stdout), stderr, errors.New("relay returned no artifact"))
 	}
 	artifact := result.Artifact
+	if spec.Output.Stream == "stdout" {
+		switch {
+		case result.ExitCode != 0:
+			return nil, newCommandError("execution_failed", result.ExitCode, "", stderr, errors.New("command failed; no download was published"))
+		case artifact.Truncated:
+			return nil, newCommandError("output", result.ExitCode, "", stderr, errors.New("command output exceeded the download size limit"))
+		case artifact.Stream != "stdout":
+			return nil, newCommandError("protocol", result.ExitCode, "", stderr, errors.New("relay did not confirm stdout-only file output; update Relay Server"))
+		}
+	}
 	if store != nil {
 		if localName == "" {
 			localName = filepath.Base(artifact.VMPath)

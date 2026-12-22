@@ -1,0 +1,174 @@
+server:
+  auth:
+    oidc:
+      enabled: false
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+upstream:
+  mcp-relay-proxy:
+    endpoint: http://127.0.0.1:8080/
+
+native_tools: {}
+
+virtual_tools:
+  - name: gcp_pg_select_columns
+    description: List the columns, types, nullability and defaults of a Cloud SQL PostgreSQL table.
+    annotations: &read_only {readOnlyHint: true}
+    input_schema:
+      type: object
+      required: &pg_required [project_id, instance_name, database, table_schema, table_name]
+      properties: &pg_table
+        project_id: {type: string, enum: [&pg_dev_project xxx-12345-platdev, xxx-12345-platuat]}
+        instance_name: {type: string, enum: [&pg_dev_instance etl-pg-dev-01, etl-pg-uat-01]}
+        database:
+          type: string
+          description: PostgreSQL database mapped to a configured BigQuery connection.
+          enum: [&pg_dev_database etl_dev, etl_uat]
+        table_schema: &pg_identifier {type: string, maxLength: 63, pattern: '^[a-zA-Z_][a-zA-Z0-9_]*$'}
+        table_name: *pg_identifier
+      additionalProperties: false
+    pipeline:
+      - &resolve_pg_connection
+        id: pg_connection
+        kind: jq
+        spec:
+          from: $input
+          vars:
+            connections:
+              'xxx-12345-platdev:etl-pg-dev-01:etl_dev':
+                location: europe-west2
+                id: etl-pg-dev-01
+              'xxx-12345-platuat:etl-pg-uat-01:etl_uat':
+                location: europe-west2
+                id: etl-pg-uat-01
+          expr: |
+            ([.project_id, .instance_name, .database] | join(":")) as $target
+            | $connections[$target] as $connection
+            | if $connection == null then error("no BigQuery connection configured for this PostgreSQL database")
+              elif ($connection.location | test("^[A-Za-z0-9-]+$") | not) or
+                   ($connection.id | test("^[A-Za-z0-9_-]+$") | not)
+              then error("invalid configured BigQuery connection location or ID")
+              else {location: $connection.location,
+                    name: ("projects/" + .project_id + "/locations/" + $connection.location + "/connections/" + $connection.id)}
+              end
+      - id: rows
+        kind: command
+        spec: &pg_command
+          mode: jsonrpc2
+          upstream: mcp-relay-proxy
+          command: gcloud
+          parse: json
+          args:
+            - &alpha alpha
+            - &bq bq
+            - &query query
+            - &project_arg '--project={{.input.project_id}}'
+            - &location_arg '--location={{.pg_connection.location}}'
+            - &json_format --format=json
+            - &quiet --quiet
+            - &dialect --no-use-legacy-sql
+            - &arg_end --
+            - >-
+              SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+              SELECT column_name, data_type, character_maximum_length, numeric_precision,
+              numeric_scale, is_nullable, CAST(column_default AS text) AS column_default, ordinal_position
+              FROM information_schema.columns
+              WHERE table_catalog = '{{.input.database}}' AND table_schema = '{{.input.table_schema}}'
+              AND table_name = '{{.input.table_name}}'
+              ''') ORDER BY ordinal_position
+      - &return_rows
+        id: done
+        kind: return
+        spec:
+          from: $rows
+          expr: |
+            if .exit_code != 0 then error(.stderr | if . == "" then "PostgreSQL query failed" else . end)
+            elif .truncated == true then error("query exceeded the inline output limit")
+            elif (.stdout | type) != "array" then error("expected a JSON array from PostgreSQL")
+            else .stdout end
+
+  - name: gcp_pg_select_group
+    description: Count rows by trace_id, version_id and business_date, ordered by descending version_id.
+    annotations: *read_only
+    input_schema:
+      type: object
+      required: *pg_required
+      properties: &pg_limited
+        <<: *pg_table
+        limit: {type: integer, minimum: 1, maximum: 200, default: 10}
+      additionalProperties: false
+    pipeline:
+      - *resolve_pg_connection
+      - id: rows
+        kind: command
+        spec:
+          <<: *pg_command
+          args: &pg_group_args
+            - *alpha
+            - *bq
+            - *query
+            - *project_arg
+            - *location_arg
+            - *json_format
+            - *quiet
+            - *dialect
+            - *arg_end
+            - >-
+              SELECT * FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+              SELECT trace_id, version_id, business_date, count(1) AS row_count
+              FROM "{{.input.table_schema}}"."{{.input.table_name}}"
+              GROUP BY trace_id, version_id, business_date ORDER BY version_id DESC LIMIT {{.input.limit}}
+              ''') ORDER BY version_id DESC
+      - *return_rows
+
+  - name: gcp_pg_select_group_platdev
+    description: Count rows by trace_id, version_id and business_date in the configured platdev instance.
+    annotations: *read_only
+    input_schema: &pg_platdev_input
+      type: object
+      required: *pg_required
+      properties:
+        <<: *pg_limited
+        project_id: {type: string, enum: [*pg_dev_project], default: *pg_dev_project}
+        instance_name: {type: string, enum: [*pg_dev_instance], default: *pg_dev_instance}
+        database: {type: string, enum: [*pg_dev_database], default: *pg_dev_database}
+      additionalProperties: false
+    pipeline:
+      - *resolve_pg_connection
+      - id: rows
+        kind: command
+        spec:
+          <<: *pg_command
+          args: *pg_group_args
+      - *return_rows
+
+  - name: gcp_pg_select_top_platdev
+    description: Read up to limit rows from the configured platdev instance, in unspecified order.
+    annotations: *read_only
+    input_schema: *pg_platdev_input
+    pipeline:
+      - *resolve_pg_connection
+      - id: rows
+        kind: command
+        spec:
+          <<: *pg_command
+          args:
+            - *alpha
+            - *bq
+            - *query
+            - *project_arg
+            - *location_arg
+            - *json_format
+            - *quiet
+            - *dialect
+            - *arg_end
+            - >-
+              SELECT * FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+              SELECT * FROM "{{.input.table_schema}}"."{{.input.table_name}}" LIMIT {{.input.limit}}
+              ''')
+      - *return_rows

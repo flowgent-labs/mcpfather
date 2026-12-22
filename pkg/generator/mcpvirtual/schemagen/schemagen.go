@@ -309,6 +309,7 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 		"items":       Schema{"type": "string", "maxLength": pipeline.CommandArgMaxBytes, "pattern": `^[^\x00-\x1f]*$`},
 	}
 	props["timeout"] = Schema{"type": "string", "default": "60s", "minLength": 1}
+	props["stdin_base64"] = Schema{"type": "string", "maxLength": pipeline.CommandStdinMaxEncodedBytes, "description": "Single-line Base64 input or a scalar template resolving to it. Decoded stdin is limited to 64 KiB and passed directly to the executable."}
 	props["output_mode"] = Schema{"type": "string", "enum": []string{"inline", "file"}}
 	name := "CommandOutput"
 	if renamed, ok := renames[name]; ok {
@@ -317,6 +318,7 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 	output := defs[name].(Schema)
 	fields := output["properties"].(Schema)
 	fields["mode"] = Schema{"type": "string", "enum": []string{"inline", "file"}, "default": "inline"}
+	fields["stream"] = Schema{"type": "string", "const": "stdout"}
 	fields["path"] = Schema{"type": "string", "minLength": 1}
 	fields["workdir"] = Schema{"type": "string", "minLength": 1}
 	fields["max_bytes"] = Schema{"type": "integer", "minimum": 1, "default": pipeline.CommandFileMaxBytes}
@@ -325,7 +327,9 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 		"if":   Schema{"required": []string{"workdir"}},
 		"then": Schema{"required": []string{"path"}},
 	}
-	output["else"] = Schema{"not": Schema{"required": []string{"filename"}}}
+	output["else"] = Schema{"not": Schema{"anyOf": []Schema{
+		{"required": []string{"filename"}}, {"required": []string{"stream"}},
+	}}}
 	schema["not"] = Schema{"required": []string{"output_mode", "output"}}
 	schema["if"] = Schema{"not": Schema{
 		"required":   []string{"mode"},
@@ -338,7 +342,7 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 		}},
 		"properties": Schema{"output": Schema{
 			"if":   output["if"],
-			"then": Schema{"required": []string{"workdir"}},
+			"then": Schema{"required": []string{"workdir"}, "not": Schema{"required": []string{"stream"}}},
 		}},
 	}
 }

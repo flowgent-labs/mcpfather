@@ -52,6 +52,7 @@ func TestCommandRejectsDynamicSubcommandAndShell(t *testing.T) {
 	for _, spec := range []CommandSpec{
 		{Command: "kubectl", Args: []string{"--namespace=platdev", "{{.input.action}}", "pods"}},
 		{Command: "gcloud", Args: []string{"logging", "{{.input.action}}", "severity>=ERROR"}},
+		{Command: "gcloud", Args: []string{"alpha", "bq", "{{.input.action}}", "SELECT 1"}},
 		{Command: "kubectl", Args: []string{"exec", "pod/diagnostics", "--", "{{.input.executable}}"}},
 		{Command: "kubectl", Args: []string{"exec", "pod/diagnostics", "--", "sh", "-c", "{{.input.value}}"}},
 		{Command: "sh", Args: []string{"-c", "{{.input.value}}"}},

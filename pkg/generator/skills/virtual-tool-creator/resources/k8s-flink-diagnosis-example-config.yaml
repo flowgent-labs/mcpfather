@@ -1,4 +1,4 @@
-# Install one reviewed application-mode FlinkDeployment manifest and enable each operation explicitly.
+# Enable each lifecycle operation explicitly. Apply accepts a reviewed application-mode manifest through stdin.
 # The dedicated kubeconfig must grant write access only to the intended Flink resources.
 server:
   auth:
@@ -19,13 +19,20 @@ native_tools: {} # Set expose to select native tools.
 
 virtual_tools:
   - name: k8s_flink_deployment_apply
-    description: Apply the reviewed application-mode FlinkDeployment manifest in the flink namespace.
+    description: Apply one Base64-encoded application-mode FlinkDeployment manifest in the flink namespace.
     enabled: false
     annotations: &mutating {readOnlyHint: false, destructiveHint: true}
-    input_schema: &lifecycle_input
+    input_schema:
       type: object
+      required: [manifest_stdin_base64]
       properties:
-        namespace: {type: string, enum: &lifecycle_namespaces [flink], default: flink}
+        namespace: &lifecycle_namespace {type: string, enum: &lifecycle_namespaces [flink], default: flink}
+        manifest_stdin_base64:
+          type: string
+          description: Reviewed YAML or JSON encoded as standard single-line Base64. The decoded manifest must be at most 64 KiB.
+          minLength: 4
+          maxLength: 87384
+          pattern: '^[A-Za-z0-9+/]+={0,2}$'
       additionalProperties: false
     pipeline:
       - &validate_lifecycle_namespace
@@ -35,8 +42,7 @@ virtual_tools:
           from: $input
           vars: {allowed: *lifecycle_namespaces}
           expr: '.namespace as $name | if any($allowed[]; . == $name) then $name else error("namespace is not configured for Flink lifecycle operations") end'
-      - &read_manifest
-        id: manifest
+      - id: manifest
         kind: command
         spec:
           <<: &lifecycle_command
@@ -46,17 +52,18 @@ virtual_tools:
             command: kubectl
             env: &kube_env {KUBECONFIG: '$HOME/.kube/config.gke.myproject_automation', KUBE_LOG_LEVEL: '1'}
             timeout: 30s
+          stdin_base64: '{{.input.manifest_stdin_base64}}'
           args:
             - &namespace_arg '--namespace={{.namespace}}'
             - &lifecycle_request_timeout --request-timeout=25s
             - create
-            - &manifest --filename=/etc/mcpfather/flink-manifests/flink-deployment.yaml
+            - &manifest_flag -f
+            - &manifest_stdin '-'
             - --dry-run=client
             - -o
             - json
           parse: json
-      - &validate_manifest
-        id: name
+      - id: validated_manifest
         kind: jq
         spec:
           from: $manifest
@@ -69,7 +76,10 @@ virtual_tools:
               .kind == "FlinkDeployment" and (.apiVersion | type == "string" and startswith("flink.apache.org/"))
               and (.spec.job | type == "object") and .metadata.namespace == $namespace
               and (.metadata.name | type == "string" and length <= 253 and test($pattern)))
-            then $resource.metadata.name else error("expected one named application-mode FlinkDeployment in the configured namespace") end
+            then $resource else error("expected one named application-mode FlinkDeployment in the configured namespace") end
+      - id: name
+        kind: jq
+        spec: {from: $validated_manifest.metadata.name, expr: '.'}
       - &lookup_deployment
         id: deployment
         kind: command
@@ -92,25 +102,36 @@ virtual_tools:
             if .exit_code == 0 and .truncated != true and
               (.stdout.items | type == "array" and all(.[]; .spec.job | type == "object"))
             then $name else error("could not verify that the target is absent or in application mode") end
+      - id: apply_payload
+        kind: jq
+        spec: {from: $validated_manifest, expr: '@json | @base64'}
       - id: result
         kind: command
         spec:
           <<: *lifecycle_command
-          args: [*namespace_arg, *lifecycle_request_timeout, apply, *manifest]
+          stdin_base64: '{{.apply_payload}}'
+          args: [*namespace_arg, *lifecycle_request_timeout, apply, *manifest_flag, *manifest_stdin]
       - &return_result
         id: done
         kind: return
         spec: {from: $result}
 
   - name: k8s_flink_deployment_delete
-    description: Request deletion of the application-mode FlinkDeployment named in the fixed manifest.
+    description: Request deletion of a named application-mode FlinkDeployment in the flink namespace.
     enabled: false
     annotations: *mutating
-    input_schema: *lifecycle_input
+    input_schema:
+      type: object
+      required: [name]
+      properties:
+        namespace: *lifecycle_namespace
+        name: &resource_name {type: string, maxLength: 253, pattern: *name_pattern}
+      additionalProperties: false
     pipeline:
       - *validate_lifecycle_namespace
-      - *read_manifest
-      - *validate_manifest
+      - id: name
+        kind: jq
+        spec: {from: $input.name, expr: '.'}
       - *lookup_deployment
       - *guard_lifecycle_target
       - id: result
@@ -155,7 +176,7 @@ virtual_tools:
       required: [name]
       properties:
         namespace: *flink_namespace
-        name: &resource_name {type: string, maxLength: 253, pattern: *name_pattern}
+        name: *resource_name
       additionalProperties: false
     pipeline:
       - *validate_namespace

@@ -117,6 +117,7 @@ The first path segment after `$` resolves to:
 - Declare every agent-controlled field in `input_schema`. Use `additionalProperties: false`. For strings, provide `maxLength` and a strict `pattern` or `enum`; for numeric values use minimum/maximum, and use boolean types for switches such as `'--previous={{.input.previous}}'`. For DNS-label identifiers (namespace/container), use `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` and `maxLength: 63`; for Pod or resource names, use a DNS-subdomain pattern that also permits dots and `maxLength: 253`. Use the provider-specific identifier pattern for GCP projects.
 - Use a bounded `enum` for a variable filter whenever possible. A free-form filter is an exception: keep it in a single argv element and use a bounded string with a pattern such as `'^([^-\x00-\x1f][^\x00-\x1f]*)?$'` to reject leading `-` and C0 controls while allowing spaces, quotes, comparison operators, and parentheses. Preserve legal values as supplied. Each rendered arg is limited to 4,096 UTF-8 bytes, and their sum to 16,384 bytes; these are runtime byte limits, not JSON Schema character counts.
 - Use direct argv execution. Do not call `sh -c`, `bash -c`, or build shell code. Relay validates flags against its own allowlist; ensure the intended executable and flags are enabled by the host administrator.
+- For commands that read stdin, pass a validated single-line Base64 payload through `stdin_base64` (64 KiB decoded maximum), not through argv, shell substitution, or an environment variable. For Kubernetes manifests, validate the returned resource before letting a separate write step apply it.
 
 ```yaml
 # Cloud Logging accepts one filter argument; use one of these two forms.
@@ -126,6 +127,10 @@ args: [logging, read, --project=my-proj, --, 'severity>=ERROR']
 ```
 
 See the [GCP log example](resources/gcp-log-query-example-config.yaml) for composing timestamp and workload conditions into one filter. For prefix matching, use `=~` with a quoted RE2 pattern (for example, `container_name: "^worker-"` in the tool input), not equality; keep the field and operators under developer control and quote values with `@json`. See the [kubectl example](resources/k8s-basic-diagnosis-example-config.yaml) for static log flags with typed values and the [Flink example](resources/k8s-flink-diagnosis-example-config.yaml) for targeting only application-mode `FlinkDeployment` resources with a validated name.
+
+For object reads, see the [GCS example](resources/gcp-storage-example-config.yaml). Use a single validated `gs://bucket/object` URI. Preview small text objects with a fixed `cat --range`; stream binary downloads with `storage cp` and a literal `-` destination. Use `output: {mode: file, stream: stdout}` to keep diagnostics out of the artifact and reject partial downloads. This requires a Relay that supports stdout-only output.
+
+For database reads, see the [PostgreSQL](resources/gcp-pg-query-example-config.yaml) and [BigQuery](resources/gcp-bq-query-example-config.yaml) examples. Both run `gcloud alpha bq query`; PostgreSQL uses `EXTERNAL_QUERY` with a configured BigQuery Connection. Keep each troubleshooting query fixed: accept only validated identifiers and bounded integer limits, not SQL fragments, caller-selected connection IDs, or caller-defined clauses. Use read-only database roles and IAM; a SQL row limit does not cap scanned bytes.
 
 **Checklist:** Are all flags, subcommands, delimiters and fixed expressions static? Does every input have a declared type and appropriate `pattern` / `enum` / length or numeric bounds? Can any interpolated value start with `-` or contain controls? Does execution pass argv directly without shell concatenation? Regenerate the configuration if any check fails.
 
