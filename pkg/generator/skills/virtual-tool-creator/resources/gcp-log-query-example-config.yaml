@@ -159,7 +159,7 @@ virtual_tools:
         id: logs
         kind: command
         spec:
-          target: command-exec
+          backend: command-exec
           shell: bash
           command: gcloud
           env: {KUBE_LOG_LEVEL: '1'}

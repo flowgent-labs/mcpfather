@@ -125,7 +125,7 @@ func TestCommandJSONRPCInline(t *testing.T) {
 		}}, nil
 	})
 	spec := pipeline.CommandSpec{
-		Mode: "jsonrpc2", Shell: "powershell", Command: "sample", Parse: "json",
+		Transport: "relay", Shell: "powershell", Command: "sample", Parse: "json",
 		Args: []string{"--size={{.input.size}}"}, Env: map[string]string{"MODE": "test"}, WorkingDir: "relay",
 	}
 	result, err := executeCommand(t, spec, map[string]any{"size": 12}, transport)
@@ -142,7 +142,7 @@ func TestCommandJSONRPCFileMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := pipeline.CommandSpec{
-		Mode: "jsonrpc2", Command: "sample", Parse: "json",
+		Transport: "relay", Command: "sample", Parse: "json",
 		Output: pipeline.CommandOutput{Mode: "file", Workdir: t.TempDir(), Path: "logs/{{.request_id}}.json"},
 	}
 	var localPath string
@@ -172,7 +172,7 @@ func TestCommandJSONRPCFileMove(t *testing.T) {
 }
 
 func TestCommandJSONRPCFileRequiresTFS(t *testing.T) {
-	spec := pipeline.CommandSpec{Mode: "jsonrpc2", Command: "sample",
+	spec := pipeline.CommandSpec{Transport: "relay", Command: "sample",
 		OutputMode: "file"}
 	transport := testCommandTransport(func(context.Context, pipeline.CommandRequest) (pipeline.CommandResponse, error) {
 		t.Fatal("command reached the relay with no artifact store")
@@ -191,7 +191,7 @@ func TestCommandJSONRPCFileMoveFails(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spec := pipeline.CommandSpec{Mode: "jsonrpc2", Command: "sample",
+	spec := pipeline.CommandSpec{Transport: "relay", Command: "sample",
 		Output: pipeline.CommandOutput{Mode: "file", Workdir: dir, Path: "target.log"}}
 	transport := testCommandTransport(func(_ context.Context, req pipeline.CommandRequest) (pipeline.CommandResponse, error) {
 		return pipeline.CommandResponse{JSONRPC: "2.0", ID: req.ID, Result: &pipeline.CommandResult{
@@ -238,7 +238,7 @@ func TestCommandLimitsAndErrors(t *testing.T) {
 		transport := testCommandTransport(func(_ context.Context, req pipeline.CommandRequest) (pipeline.CommandResponse, error) {
 			return pipeline.CommandResponse{JSONRPC: "2.0", ID: req.ID + "different", Result: &pipeline.CommandResult{}}, nil
 		})
-		_, err := executeCommand(t, pipeline.CommandSpec{Mode: "jsonrpc2", Command: "sample"}, nil, transport)
+		_, err := executeCommand(t, pipeline.CommandSpec{Transport: "relay", Command: "sample"}, nil, transport)
 		assertCommandError(t, err, "protocol", -1)
 	})
 	t.Run("relay error data", func(t *testing.T) {
@@ -248,7 +248,7 @@ func TestCommandLimitsAndErrors(t *testing.T) {
 		transport := testCommandTransport(func(_ context.Context, req pipeline.CommandRequest) (pipeline.CommandResponse, error) {
 			return pipeline.CommandResponse{JSONRPC: "2.0", ID: req.ID, Error: want}, nil
 		})
-		_, err := executeCommand(t, pipeline.CommandSpec{Mode: "jsonrpc2", Command: "sample"}, nil, transport)
+		_, err := executeCommand(t, pipeline.CommandSpec{Transport: "relay", Command: "sample"}, nil, transport)
 		got := assertCommandError(t, err, "permission_denied", -1)
 		if *got != *want {
 			t.Fatalf("error = %#v, want %#v", got, want)

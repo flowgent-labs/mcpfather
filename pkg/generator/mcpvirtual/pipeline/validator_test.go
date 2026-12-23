@@ -1,8 +1,43 @@
 package pipeline
 
 import (
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
+
+func TestCommandBackendYAML(t *testing.T) {
+	for _, test := range []struct{ name, selector string }{
+		{"backend", "backend: command-exec\n"},
+		{"old target", "target: command-exec\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var spec CommandSpec
+			if err := yaml.Unmarshal([]byte("command: gcloud\n"+test.selector), &spec); err != nil {
+				t.Fatal(err)
+			}
+			if spec.Backend != "command-exec" {
+				t.Fatalf("backend = %q, want command-exec", spec.Backend)
+			}
+			data, err := yaml.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), "backend: command-exec") || strings.Contains(string(data), "target:") ||
+				strings.Contains(string(data), "mode:") {
+				t.Fatalf("command backend did not marshal with the canonical key:\n%s", data)
+			}
+		})
+	}
+
+	for _, field := range []string{"target: command-exec", "mode: jsonrpc2", "mode: null"} {
+		var spec CommandSpec
+		if err := yaml.Unmarshal([]byte("command: gcloud\nbackend: direct-exec\n"+field+"\n"), &spec); err == nil {
+			t.Errorf("accepted backend with legacy selector %q", field)
+		}
+	}
+}
 
 func TestValidate_ValidPipeline(t *testing.T) {
 	steps := []StepConfig{

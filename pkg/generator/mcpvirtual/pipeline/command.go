@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,10 +29,9 @@ const (
 // CommandSpec is the YAML spec for a command step.
 type CommandSpec struct {
 	Shell          string            `yaml:"shell,omitempty"`
-	Mode           string            `yaml:"mode,omitempty"`
 	Upstream       string            `yaml:"upstream,omitempty"`
 	Transport      string            `yaml:"transport,omitempty"`
-	Target         string            `yaml:"target,omitempty"`
+	Backend        string            `yaml:"backend,omitempty"`
 	Via            []string          `yaml:"via,omitempty"`
 	Command        string            `yaml:"command" schema:"required"`
 	Args           []string          `yaml:"args,omitempty"`
@@ -44,6 +44,35 @@ type CommandSpec struct {
 	Output         CommandOutput     `yaml:"output,omitempty"`
 	RouteNamespace string            `yaml:"-"`
 	DirectTFS      bool              `yaml:"-"`
+}
+
+// UnmarshalYAML reads the legacy target key and normalizes it to Backend.
+func (s *CommandSpec) UnmarshalYAML(n *yaml.Node) error {
+	type plainCommand CommandSpec
+	var spec struct {
+		plainCommand `yaml:",inline"`
+		Target       *string   `yaml:"target"`
+		RemovedMode  yaml.Node `yaml:"mode"`
+	}
+	if err := n.Decode(&spec); err != nil {
+		return err
+	}
+	if spec.RemovedMode.Kind != 0 {
+		return fmt.Errorf("spec.mode is no longer supported; use spec.backend to select execution")
+	}
+	if spec.Target != nil {
+		if spec.Backend != "" {
+			return fmt.Errorf("spec.backend cannot be combined with legacy spec.target")
+		}
+		spec.Backend = *spec.Target
+	}
+	*s = CommandSpec(spec.plainCommand)
+	return nil
+}
+
+// RelayName returns the configured relay for a resolved command.
+func (s CommandSpec) RelayName() string {
+	return cmp.Or(s.Transport, s.Upstream)
 }
 
 type CommandOutput struct {
@@ -103,30 +132,14 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 	default:
 		return CommandSpec{}, 0, fmt.Errorf("invalid spec.shell %q", spec.Shell)
 	}
-	switch spec.Mode {
-	case "":
-		spec.Mode = "direct"
-	case "direct", "jsonrpc2":
-	default:
-		return CommandSpec{}, 0, fmt.Errorf("invalid spec.mode %q", spec.Mode)
-	}
 	if spec.Upstream != "" {
-		if spec.Mode != "jsonrpc2" {
-			return CommandSpec{}, 0, fmt.Errorf("spec.upstream requires jsonrpc2 mode")
-		}
 		if !namedUpstream.MatchString(spec.Upstream) {
 			return CommandSpec{}, 0, fmt.Errorf("spec.upstream must be a fixed upstream name")
 		}
 	}
 	if spec.Transport != "" {
-		if spec.Mode != "jsonrpc2" {
-			return CommandSpec{}, 0, fmt.Errorf("spec.transport requires jsonrpc2 mode")
-		}
 		if !namedUpstream.MatchString(spec.Transport) {
 			return CommandSpec{}, 0, fmt.Errorf("spec.transport must be a fixed upstream name")
-		}
-		if spec.Upstream == "" {
-			spec.Upstream = CommandLocalRoute
 		}
 	}
 	if err := validateRelayHops(spec.Transport, spec.Via, DefaultNamespaceSeparator); err != nil {
@@ -162,6 +175,7 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 			return CommandSpec{}, 0, fmt.Errorf("invalid spec.env entry %q", name)
 		}
 	}
+	allowTFS := spec.RelayName() != "" || spec.DirectTFS
 	if spec.OutputMode != "" {
 		if spec.Output != (CommandOutput{}) {
 			return CommandSpec{}, 0, fmt.Errorf("spec.output_mode cannot be combined with spec.output")
@@ -169,8 +183,8 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 		switch spec.OutputMode {
 		case "inline":
 		case "file":
-			if spec.Mode != "jsonrpc2" && !spec.DirectTFS {
-				return CommandSpec{}, 0, fmt.Errorf("spec.output_mode=file requires jsonrpc2 mode")
+			if !allowTFS {
+				return CommandSpec{}, 0, fmt.Errorf("spec.output_mode=file requires a command backend or a named relay")
 			}
 		default:
 			return CommandSpec{}, 0, fmt.Errorf("invalid spec.output_mode %q", spec.OutputMode)
@@ -178,7 +192,7 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 		spec.Output.Mode = spec.OutputMode
 		spec.OutputMode = ""
 	}
-	if err := spec.Output.normalize(spec.Mode == "jsonrpc2" || spec.DirectTFS); err != nil {
+	if err := spec.Output.normalize(allowTFS); err != nil {
 		return CommandSpec{}, 0, err
 	}
 	return spec, timeout, nil
@@ -186,7 +200,7 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 
 func (o *CommandOutput) normalize(allowTFS bool) error {
 	if o.Stream != "" && (o.Stream != "stdout" || o.Mode != "file" || !allowTFS) {
-		return fmt.Errorf("spec.output.stream must be stdout and requires jsonrpc2 file output")
+		return fmt.Errorf("spec.output.stream must be stdout and requires file output with a command backend or named relay")
 	}
 	switch o.Mode {
 	case "", "inline":
@@ -280,8 +294,9 @@ type CommandTransportResolver interface {
 	CommandTransport(upstream string) (CommandTransport, error)
 }
 
-type CommandTargetResolver interface {
-	ResolveCommandTarget(CommandSpec) (CommandSpec, error)
+// CommandBackendResolver resolves a named command backend before execution.
+type CommandBackendResolver interface {
+	ResolveCommandBackend(CommandSpec) (CommandSpec, error)
 }
 
 type commandToolNameKey struct{}

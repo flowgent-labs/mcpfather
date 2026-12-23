@@ -75,7 +75,7 @@ func (e *Engine) buildTool(at config.VirtualToolConfig, separator pipeline.Names
 			return VirtualToolEntry{}, err
 		}
 	}
-	steps, err := resolveCommandTargets(at.Pipeline, e.httpClient)
+	steps, err := resolveCommandBackends(at.Pipeline, e.httpClient)
 	if err != nil {
 		return VirtualToolEntry{}, err
 	}

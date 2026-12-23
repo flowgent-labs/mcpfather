@@ -234,8 +234,7 @@ func testNamedRelayTransport(t *testing.T, separator string) {
       - id: host
         kind: command
         spec:
-          mode: jsonrpc2
-          target: %[1]s
+          backend: %[1]s
           command: printf
           args: ['direct-fixture']
       - id: done
@@ -243,14 +242,14 @@ func testNamedRelayTransport(t *testing.T, separator string) {
         spec: {from: $host.stdout}
 `
 	project := genProject(t, "", "")
-	for _, target := range []string{"relay-exec", "direct-exec"} {
-		t.Run(target, func(t *testing.T) {
-			cfg := example + fmt.Sprintf(command, target)
+	for _, backend := range []string{"relay-exec", "direct-exec"} {
+		t.Run(backend, func(t *testing.T) {
+			cfg := example + fmt.Sprintf(command, backend)
 			if separator != "__" {
 				cfg = strings.Replace(cfg, "namespace_separator: \"__\"", fmt.Sprintf("namespace_separator: %q", separator), 1)
 			}
-			if target == "direct-exec" {
-				cfg += `
+			if backend == "direct-exec" {
+				const fileCommand = `
   - name: host_file
     namespace: direct-exec
     input_schema: {type: object}
@@ -258,7 +257,7 @@ func testNamedRelayTransport(t *testing.T, separator string) {
       - id: host
         kind: command
         spec:
-          target: direct-exec
+          backend: direct-exec
           command: printf
           args: ['file-fixture']
           output_mode: file
@@ -266,34 +265,38 @@ func testNamedRelayTransport(t *testing.T, separator string) {
         kind: return
         spec: {from: $host.artifact.url}
 `
+				legacy := strings.Replace(fileCommand, "name: host_file", "name: host_file_legacy", 1)
+				cfg += fileCommand + strings.Replace(legacy, "backend: direct-exec", "target: direct-exec", 1)
 			}
 			cleanup, gateway := startMultiUpstreamServer(t, project, t.TempDir(), cfg,
 				"MCP__BACKENDS__MCP_RELAY_PROXY__ENDPOINT="+relay.URL,
 			)
 			defer cleanup()
-			if target == "relay-exec" {
+			if backend == "relay-exec" {
 				if got := mcpCallVirtualTool(t, gateway, "clickhouse_etl_job_runs_recent", nil); !strings.Contains(got, `"status": "ready"`) {
 					t.Fatalf("unexpected relayed query result: %s", got)
 				}
 			}
 			mcpCallVirtualToolError(t, gateway, "host_command", nil)
 			want := "relay-fixture"
-			if target == "direct-exec" {
+			if backend == "direct-exec" {
 				want = "direct-fixture"
 			}
-			if got := mcpCallVirtualTool(t, gateway, target+separator+"host_command", nil); got != want {
+			if got := mcpCallVirtualTool(t, gateway, backend+separator+"host_command", nil); got != want {
 				t.Fatalf("command result = %q, want %q", got, want)
 			}
-			if target == "direct-exec" {
-				link := mcpCallVirtualTool(t, gateway, "direct-exec"+separator+"host_file", nil)
-				response, err := http.Get(link)
-				if err != nil {
-					t.Fatal(err)
-				}
-				data, err := io.ReadAll(response.Body)
-				response.Body.Close()
-				if err != nil || response.StatusCode != http.StatusOK || string(data) != "file-fixture" {
-					t.Fatalf("local command artifact: status %d, data %q (%v)", response.StatusCode, data, err)
+			if backend == "direct-exec" {
+				for _, tool := range []string{"host_file", "host_file_legacy"} {
+					link := mcpCallVirtualTool(t, gateway, backend+separator+tool, nil)
+					response, err := http.Get(link)
+					if err != nil {
+						t.Fatal(err)
+					}
+					data, err := io.ReadAll(response.Body)
+					response.Body.Close()
+					if err != nil || response.StatusCode != http.StatusOK || string(data) != "file-fixture" {
+						t.Fatalf("%s artifact: status %d, data %q (%v)", tool, response.StatusCode, data, err)
+					}
 				}
 			}
 		})

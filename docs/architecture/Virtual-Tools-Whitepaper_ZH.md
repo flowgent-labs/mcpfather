@@ -155,7 +155,7 @@ virtual_tools:
 
 ### 6. Command 场景与 Relay 契约
 
-command 适合调用运维方批准的 CLI，例如只读诊断和日志导出。`mode: direct` 在生成服务所在的主机启动程序。`spec.target` selects a command backend. Delegated calls use namespaced `tools/call`.
+`command` 适合调用运维方批准的 CLI，例如只读诊断和日志导出。`spec.backend` 选择本地执行后端或委托给 Relay 的命令后端。委托调用统一发送带命名空间的 MCP `tools/call`，后端地址选择文件 Bridge 或独立 Relay 监听器。步骤省略 `spec.mode`。
 
 以下步骤读取前序 `pod` 步骤选中的 Pod。可将后端配置为 `upstream.mcp-relay-proxy.endpoint: http://127.0.0.1:8080/`。
 
@@ -163,7 +163,7 @@ command 适合调用运维方批准的 CLI，例如只读诊断和日志导出�
 id: logs
 kind: command
 spec:
-  target: command-exec
+  backend: command-exec
   shell: bash
   command: kubectl
   args: [logs, 'pod/{{.pod}}', '--namespace=workloads', '--tail=50']

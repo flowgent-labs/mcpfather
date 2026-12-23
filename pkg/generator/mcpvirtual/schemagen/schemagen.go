@@ -342,8 +342,9 @@ func addRelayHopConstraints(schema, props Schema) {
 func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 	props := schema["properties"].(Schema)
 	props["shell"] = Schema{"type": "string", "enum": []string{"bash", "powershell", "cmd"}, "default": "bash"}
-	props["mode"] = Schema{"type": "string", "enum": []string{"direct", "jsonrpc2"}, "default": "direct"}
 	props["upstream"] = Schema{"type": "string", "pattern": pipeline.CommandUpstreamPattern}
+	props["backend"] = Schema{"type": "string", "pattern": pipeline.CommandUpstreamPattern, "description": "Named command backend."}
+	props["target"] = Schema{"type": "string", "deprecated": true, "description": "Legacy alias for backend."}
 	props["parse"] = Schema{"type": "string", "enum": []string{"json", "text"}, "default": "text"}
 	props["command"] = Schema{"type": "string", "pattern": `^[^$]+$`, "minLength": 1}
 	props["args"] = Schema{
@@ -374,19 +375,20 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 		{"required": []string{"filename"}}, {"required": []string{"stream"}},
 	}}}
 	schema["not"] = Schema{"required": []string{"output_mode", "output"}}
+	hasBackend := Schema{"anyOf": []Schema{{"required": []string{"backend"}}, {"required": []string{"target"}}}}
 	schema["if"] = Schema{"not": Schema{"anyOf": []Schema{
-		{"required": []string{"target"}},
-		{"required": []string{"mode"}, "properties": Schema{"mode": Schema{"const": "jsonrpc2"}}},
+		hasBackend,
+		{"required": []string{"upstream"}},
+		{"required": []string{"transport"}},
 	}}}
 	schema["dependentRequired"] = Schema{}
 	schema["allOf"] = []Schema{
-		{"if": Schema{"required": []string{"via"}}, "then": Schema{"anyOf": []Schema{{"required": []string{"transport"}}, {"required": []string{"target"}}}}},
-		{"if": Schema{"required": []string{"target"}}, "then": Schema{"not": Schema{"anyOf": []Schema{{"required": []string{"upstream"}}, {"required": []string{"transport"}}}}}},
+		{"not": Schema{"required": []string{"backend", "target"}}},
+		{"if": Schema{"required": []string{"via"}}, "then": Schema{"anyOf": []Schema{{"required": []string{"transport"}}, hasBackend}}},
+		{"if": hasBackend, "then": Schema{"not": Schema{"anyOf": []Schema{{"required": []string{"upstream"}}, {"required": []string{"transport"}}}}}},
 	}
 	schema["then"] = Schema{
 		"not": Schema{"anyOf": []Schema{
-			{"required": []string{"upstream"}},
-			{"required": []string{"transport"}},
 			{"required": []string{"output_mode"}, "properties": Schema{"output_mode": Schema{"const": "file"}}},
 		}},
 		"properties": Schema{"output": Schema{

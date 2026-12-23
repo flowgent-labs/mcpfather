@@ -49,6 +49,12 @@ func TestDSLSchema_Command(t *testing.T) {
 		t.Fatal(err)
 	}
 	validateDSLConfig(t, string(example), true)
+	for _, key := range []string{"backend", "target"} {
+		t.Run(key, func(t *testing.T) {
+			spec := fmt.Sprintf("          command: gcloud\n          %s: command-exec\n          via: [relay-west]\n          output_mode: file\n", key)
+			validateDSLConfig(t, commandIntegrationConfig(spec), true)
+		})
+	}
 	for name, spec := range map[string]string{
 		"map arguments":      "          command: gcloud\n          args: {filter: value}\n",
 		"invalid shell":      "          command: gcloud\n          shell: sh\n",
@@ -56,9 +62,12 @@ func TestDSLSchema_Command(t *testing.T) {
 		"missing path":       "          command: gcloud\n          output: {mode: file, workdir: /var/log}\n",
 		"inline filename":    "          command: gcloud\n          output: {mode: inline, filename: logs.json}\n",
 		"flat direct file":   "          command: gcloud\n          output_mode: file\n",
-		"conflicting output": "          command: gcloud\n          mode: jsonrpc2\n          output_mode: file\n          output: {mode: inline}\n",
-		"direct upstream":    "          command: gcloud\n          upstream: relay\n",
-		"dynamic upstream":   "          command: gcloud\n          mode: jsonrpc2\n          upstream: '$input.backend'\n",
+		"conflicting output": "          command: gcloud\n          upstream: relay\n          output_mode: file\n          output: {mode: inline}\n",
+		"dynamic upstream":   "          command: gcloud\n          upstream: '$input.backend'\n",
+		"dynamic backend":    "          command: gcloud\n          backend: '$input.backend'\n",
+		"duplicate backend":  "          command: gcloud\n          backend: direct-exec\n          target: command-exec\n",
+		"backend and relay":  "          command: gcloud\n          backend: direct-exec\n          transport: relay\n",
+		"removed mode":       "          command: gcloud\n          mode: jsonrpc2\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			validateDSLConfig(t, commandIntegrationConfig(spec), false)
@@ -75,9 +84,8 @@ func TestScenario_CommandValidation(t *testing.T) {
 		"path from input":    "          command: gcloud\n          output: {mode: file, path: '{{.input.name}}', workdir: /var/log}\n",
 		"inline filename":    "          command: gcloud\n          output: {mode: inline, filename: logs.json}\n",
 		"flat direct file":   "          command: gcloud\n          output_mode: file\n",
-		"conflicting output": "          command: gcloud\n          mode: jsonrpc2\n          output_mode: file\n          output: {mode: inline}\n",
-		"direct upstream":    "          command: gcloud\n          upstream: relay\n",
-		"dynamic upstream":   "          command: gcloud\n          mode: jsonrpc2\n          upstream: '$input.backend'\n",
+		"conflicting output": "          command: gcloud\n          upstream: relay\n          output_mode: file\n          output: {mode: inline}\n",
+		"dynamic upstream":   "          command: gcloud\n          upstream: '$input.backend'\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := loadCommandITConfig(t, commandIntegrationConfig(spec))
@@ -134,13 +142,12 @@ func (u exampleCommandUpstream) CommandTransport(name string) (pipeline.CommandT
 	return u.transport, nil
 }
 
-func (u exampleCommandUpstream) ResolveCommandTarget(spec pipeline.CommandSpec) (pipeline.CommandSpec, error) {
-	if spec.Target != pipeline.DefaultCommandBackend {
-		return spec, fmt.Errorf("unexpected command target %q", spec.Target)
+func (u exampleCommandUpstream) ResolveCommandBackend(spec pipeline.CommandSpec) (pipeline.CommandSpec, error) {
+	if spec.Backend != pipeline.DefaultCommandBackend {
+		return spec, fmt.Errorf("unexpected command backend %q", spec.Backend)
 	}
-	spec.Mode = "jsonrpc2"
 	spec.Transport = exampleRelayUpstream
-	spec.RouteNamespace = spec.Target
+	spec.RouteNamespace = spec.Backend
 	return spec, nil
 }
 
@@ -202,9 +209,8 @@ func TestScenario_CommandJSONRPCRelay(t *testing.T) {
 				})
 			}))
 			t.Cleanup(relay.Close)
-			engine.RegisterCommandTransport(commandITTransport{relay.URL, relay.Client()})
-			t.Cleanup(func() { engine.RegisterCommandTransport(nil) })
-			cfg := loadCommandITConfig(t, commandIntegrationConfig(fmt.Sprintf(`          mode: jsonrpc2
+			client := exampleCommandUpstream{transport: commandITTransport{relay.URL, relay.Client()}}
+			cfg := loadCommandITConfig(t, commandIntegrationConfig(fmt.Sprintf(`          backend: command-exec
           shell: cmd
           command: gcloud
           args: [logging, read, '{{.input.filter}}']
@@ -213,7 +219,7 @@ func TestScenario_CommandJSONRPCRelay(t *testing.T) {
           parse: json
           output: {mode: file, path: 'nested/{{.request_id}}.json', workdir: %q, max_bytes: 512}
 `, workdir)))
-			e, err := engine.NewFromConfig(cfg, nil, nil)
+			e, err := engine.NewFromConfig(cfg, nil, client)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -344,7 +350,6 @@ func TestE2E_VirtualTool_CommandRelayInvalidParams(t *testing.T) {
 	defer relay.Close()
 
 	cfg := fmt.Sprintf("upstream:\n  relay:\n    endpoint: %q\n", relay.URL) + commandIntegrationConfig(`
-          mode: jsonrpc2
           upstream: relay
           command: gcloud
           args: [logging, read, --project=YOUR_GCP_PROJECT, --, '{{.input.filter}}']

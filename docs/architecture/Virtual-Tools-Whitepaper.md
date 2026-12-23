@@ -155,7 +155,7 @@ virtual_tools:
 
 ### 6. Command use cases and the Relay contract
 
-Use `command` for an operator-approved CLI, such as a read-only diagnostic or log export. `spec.target` selects a local execution boundary or a command backend delegated to Relay. The operator configures Relay endpoints and credentials in `backends` and keeps the argv template in the virtual tool.
+Use `command` for an operator-approved CLI, such as a read-only diagnostic or log export. `spec.backend` selects a local execution boundary or a command backend delegated to Relay. Omit `spec.mode`. The backend endpoint selects either the file Bridge or the standalone Relay listener. Both receive MCP `tools/call`. Keep the argv template in the virtual tool.
 
 This step reads logs for a Pod selected by an earlier step with ID `pod`. The `command-exec` backend delegates to the `mcp-relay-proxy` backend, whose endpoint is `http://127.0.0.1:8080/`.
 
@@ -163,7 +163,7 @@ This step reads logs for a Pod selected by an earlier step with ID `pod`. The `c
 id: logs
 kind: command
 spec:
-  target: command-exec
+  backend: command-exec
   shell: bash
   command: kubectl
   args: [logs, 'pod/{{.pod}}', '--namespace=workloads', '--tail=50']
@@ -229,7 +229,7 @@ Relay Server splits the name at the first configured separator and dispatches it
 
 ### Namespaces and interoperability
 
-The default separator is `__`. Set `settings.namespace_separator` to `"_"` on MCPFather and match it in `relayer.server.namespace_separator` at each Relay hop when the route uses single-underscore names. Namespace identifiers cannot contain the configured separator or end in an underscore. Tool suffixes preserve underscores. Each hop consumes its own prefix, so `relay-west__clickhouse__run_query` can terminate as `run_query`. The application sends protocol metadata in `_meta` and keeps endpoint and authentication settings with the operator configuration.
+The default separator is `__`. Set `settings.namespace_separator` to `"_"` on MCPFather and match it in `relayer.namespace_separator` at each Relay hop when the route uses single-underscore names. Namespace identifiers cannot contain the configured separator or end in an underscore. Tool suffixes preserve underscores. Each hop consumes its own prefix, so `relay-west__clickhouse__run_query` can terminate as `run_query`. The application sends protocol metadata in `_meta` and keeps endpoint and authentication settings with the operator configuration.
 
 Direct Relay runs as a standard MCP upstream for policy gateways such as fold, agentgateway, or ContextForge. File transport extends the same namespaced MCP call contract across a shared-directory sandbox boundary. A gateway can place the mailbox ingress behind one of its own upstream entries. [Proxy Modes draft §8.2](https://www.ietf.org/archive/id/draft-gaikwad-agent-proxy-modes-00.html#section-8.2) · [MCP SEP-993](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/993) · [fold example](https://docs.fold.run/try-the-demo/)
 

@@ -45,7 +45,7 @@ virtual_tools:
         spec:
           <<: &read_command
             <<: &relay_command
-              target: command-exec
+              backend: command-exec
             command: kubectl
             env: &kube_env {KUBECONFIG: '$HOME/.kube/config.gke.myproject_automation', KUBE_LOG_LEVEL: '1'}
             timeout: 20s

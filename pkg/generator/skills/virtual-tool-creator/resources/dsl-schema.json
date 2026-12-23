@@ -96,6 +96,14 @@
       "additionalProperties": false,
       "allOf": [
         {
+          "not": {
+            "required": [
+              "backend",
+              "target"
+            ]
+          }
+        },
+        {
           "if": {
             "required": [
               "via"
@@ -109,8 +117,17 @@
                 ]
               },
               {
-                "required": [
-                  "target"
+                "anyOf": [
+                  {
+                    "required": [
+                      "backend"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "target"
+                    ]
+                  }
                 ]
               }
             ]
@@ -118,8 +135,17 @@
         },
         {
           "if": {
-            "required": [
-              "target"
+            "anyOf": [
+              {
+                "required": [
+                  "backend"
+                ]
+              },
+              {
+                "required": [
+                  "target"
+                ]
+              }
             ]
           },
           "then": {
@@ -141,23 +167,32 @@
         }
       ],
       "dependentRequired": {},
-      "description": "Execute a fixed executable with an argument array. target selects a named command execution boundary. A delegated command is sent as a namespaced tools/call.",
+      "description": "Execute a fixed executable with an argument array. backend selects a named command execution boundary. A delegated command is sent as a namespaced tools/call.",
       "if": {
         "not": {
           "anyOf": [
             {
-              "required": [
-                "target"
+              "anyOf": [
+                {
+                  "required": [
+                    "backend"
+                  ]
+                },
+                {
+                  "required": [
+                    "target"
+                  ]
+                }
               ]
             },
             {
-              "properties": {
-                "mode": {
-                  "const": "jsonrpc2"
-                }
-              },
               "required": [
-                "mode"
+                "upstream"
+              ]
+            },
+            {
+              "required": [
+                "transport"
               ]
             }
           ]
@@ -179,6 +214,11 @@
           },
           "type": "array"
         },
+        "backend": {
+          "description": "Named command backend.",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "command": {
           "minLength": 1,
           "pattern": "^[^$]+$",
@@ -189,14 +229,6 @@
             "type": "string"
           },
           "type": "object"
-        },
-        "mode": {
-          "default": "direct",
-          "enum": [
-            "direct",
-            "jsonrpc2"
-          ],
-          "type": "string"
         },
         "output": {
           "$ref": "#/$defs/CommandOutput"
@@ -231,6 +263,8 @@
           "type": "string"
         },
         "target": {
+          "deprecated": true,
+          "description": "Legacy alias for backend.",
           "type": "string"
         },
         "timeout": {
@@ -265,16 +299,6 @@
       "then": {
         "not": {
           "anyOf": [
-            {
-              "required": [
-                "upstream"
-              ]
-            },
-            {
-              "required": [
-                "transport"
-              ]
-            },
             {
               "properties": {
                 "output_mode": {

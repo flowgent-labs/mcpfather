@@ -198,50 +198,48 @@ func relayNamespace(backend string) string {
 	return ""
 }
 
-func (c *NamedUpstreamHTTPClient) ResolveCommandTarget(spec pipeline.CommandSpec) (pipeline.CommandSpec, error) {
+func (c *NamedUpstreamHTTPClient) ResolveCommandBackend(spec pipeline.CommandSpec) (pipeline.CommandSpec, error) {
 	if spec.Upstream != "" || spec.Transport != "" {
-		return spec, fmt.Errorf("spec.target cannot be combined with spec.upstream or spec.transport")
+		return spec, fmt.Errorf("spec.backend cannot be combined with spec.upstream or spec.transport")
 	}
 	cfg := GetConfig()
 	if cfg == nil {
 		return spec, fmt.Errorf("command backends are not configured")
 	}
-	target, ok := cfg.Upstream[spec.Target]
-	if !ok || target.Kind != "command" {
-		return spec, fmt.Errorf("unknown command backend %q", spec.Target)
+	backend, ok := cfg.Upstream[spec.Backend]
+	if !ok || backend.Kind != "command" {
+		return spec, fmt.Errorf("unknown command backend %q", spec.Backend)
 	}
-	spec.RouteNamespace = spec.Target
-	if target.Timeout != "" {
-		max, _ := time.ParseDuration(target.Timeout)
+	spec.RouteNamespace = spec.Backend
+	if backend.Timeout != "" {
+		max, _ := time.ParseDuration(backend.Timeout)
 		if spec.Timeout == "" {
-			spec.Timeout = target.Timeout
+			spec.Timeout = backend.Timeout
 		} else if timeout, err := time.ParseDuration(spec.Timeout); err == nil && timeout > max {
-			spec.Timeout = target.Timeout
+			spec.Timeout = backend.Timeout
 		}
 	}
-	if target.Endpoint != "" {
-		spec.Mode = "jsonrpc2"
-		spec.Transport = target.Endpoint
-		if validBackendURL(target.Endpoint) {
-			spec.Transport = spec.Target
+	if backend.Endpoint != "" {
+		spec.Transport = backend.Endpoint
+		if validBackendURL(backend.Endpoint) {
+			spec.Transport = spec.Backend
 		}
 		return spec, nil
 	}
 
-	spec.Mode = "direct"
 	spec.DirectTFS = true
 	executable := filepath.Base(spec.Command)
-	if !slices.Contains(target.AllowExecutables, executable) {
-		return spec, fmt.Errorf("command %q is outside backend %q allow_executables", executable, spec.Target)
+	if !slices.Contains(backend.AllowExecutables, executable) {
+		return spec, fmt.Errorf("command %q is outside backend %q allow_executables", executable, spec.Backend)
 	}
 	for name := range spec.Env {
-		if !slices.ContainsFunc(target.PrefixEnvs, func(allowed string) bool {
+		if !slices.ContainsFunc(backend.PrefixEnvs, func(allowed string) bool {
 			if strings.HasSuffix(allowed, "_") || strings.HasSuffix(allowed, "*") {
 				return strings.HasPrefix(name, strings.TrimSuffix(allowed, "*"))
 			}
 			return name == allowed
 		}) {
-			return spec, fmt.Errorf("environment variable %q is outside backend %q prefix_envs", name, spec.Target)
+			return spec, fmt.Errorf("environment variable %q is outside backend %q prefix_envs", name, spec.Backend)
 		}
 	}
 	normalized, _, err := spec.Normalize()
@@ -249,7 +247,7 @@ func (c *NamedUpstreamHTTPClient) ResolveCommandTarget(spec pipeline.CommandSpec
 		return spec, err
 	}
 	if normalized.Output.Mode == "file" {
-		max := target.FileMaxBytes
+		max := backend.FileMaxBytes
 		if max == 0 {
 			max = pipeline.CommandFileMaxBytes
 		}

@@ -4078,8 +4078,8 @@ func TestDSLSchema_ShippedVirtualToolConfigs(t *testing.T) {
 					switch step.Kind {
 					case "command":
 						spec := step.Spec.Command
-						if spec.Target == "" || spec.Mode != "" || spec.Upstream != "" || spec.Transport != "" {
-							t.Errorf("command step %q must use target", step.ID)
+						if spec.Backend == "" || spec.Upstream != "" || spec.Transport != "" {
+							t.Errorf("command step %q must use backend", step.ID)
 						}
 					case "proxy":
 						if step.Spec.Transport != "" {

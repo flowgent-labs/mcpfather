@@ -43,7 +43,7 @@ virtual_tools:
         kind: command
         spec: &gcs_cat
           <<: &gcloud
-            target: command-exec
+            backend: command-exec
             command: gcloud
           args: [storage, cat, --range=0-65536, --, '{{.input.uri}}']
       - &return_gcs_text

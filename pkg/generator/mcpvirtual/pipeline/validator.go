@@ -53,7 +53,7 @@ func validateStep(step StepConfig, separator NamespaceSeparator) error {
 		if err != nil {
 			return err
 		}
-		for _, name := range append([]string{spec.Upstream, spec.Transport, spec.Target, spec.RouteNamespace}, spec.Via...) {
+		for _, name := range append([]string{spec.Upstream, spec.Transport, spec.Backend, spec.RouteNamespace}, spec.Via...) {
 			if name != "" {
 				if err := separator.ValidateNamespace(name); err != nil {
 					return err

@@ -87,7 +87,7 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if spec.Mode == "jsonrpc2" {
+	if spec.RelayName() != "" {
 		return runCommandRPC(ctx, transport, spec, args, stdin, id, path, localName)
 	}
 	return runCommandDirect(ctx, spec, args, data, localName)
@@ -193,7 +193,7 @@ func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []str
 
 func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, stdin, id, relayPath, localName string) (any, error) {
 	if transport == nil {
-		return nil, newCommandError("transport", -1, "", "", errors.New("set spec.transport, spec.upstream, or register a command transport"))
+		return nil, newCommandError("transport", -1, "", "", errors.New("no command transport for the configured relay"))
 	}
 	var store pipeline.CommandArtifactStore
 	fileOperation := "move"

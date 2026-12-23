@@ -38,7 +38,7 @@ virtual_tools:
       - id: rows
         kind: command
         spec: &bq_command
-          target: command-exec
+          backend: command-exec
           command: gcloud
           parse: json
           args:
