@@ -10,9 +10,16 @@ mgmt:
 logging:
   level: 0
 
-upstream:
+settings:
+  namespace_separator: "__"
+
+backends:
   mcp-relay-proxy:
+    kind: relay
     endpoint: http://127.0.0.1:8080/
+  command-exec:
+    kind: command
+    endpoint: mcp-relay-proxy
 
 native_tools: {} # Set expose to select native tools.
 
@@ -38,8 +45,7 @@ virtual_tools:
         spec:
           <<: &read_command
             <<: &relay_command
-              mode: jsonrpc2
-              upstream: mcp-relay-proxy
+              target: command-exec
             command: kubectl
             env: &kube_env {KUBECONFIG: '$HOME/.kube/config.gke.myproject_automation', KUBE_LOG_LEVEL: '1'}
             timeout: 20s

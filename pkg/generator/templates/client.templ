@@ -638,7 +638,7 @@ func ForwardRequest(ctx context.Context, upstreamBase string, method string, pat
 		} else {
 			bodyData = buildJSONBody(args, pathKeys)
 		}
-		bodyBytes, err = marshalUpstreamJSON(bodyData, upstream)
+		bodyBytes, err = marshalUpstreamJSON(bodyData, relayNamespace(upstream), backendNamespaceSeparator())
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
@@ -726,7 +726,8 @@ func authorizeUpstreamRequest(req *http.Request, upstream string) error {
 		req.Header.Set("Authorization", "Bearer ")
 		return nil
 	}
-	req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+	header, value := backendCredential(upstream, token)
+		req.Header.Set(header, value)
 	return nil
 }
 
@@ -760,7 +761,8 @@ func (c *NamedUpstreamHTTPClient) CommandTransport(upstream string) (pipeline.Co
 			return err
 		}
 		if token != "" {
-			req.Header.Set("Authorization", FormatAuthorizationHeader(token))
+			header, value := backendCredential(upstream, token)
+		req.Header.Set(header, value)
 		}
 		if cookie, _ := staticUpstreamCookie(backend.Auth.Static); cookie != "" {
 			req.Header.Set("Cookie", cookie)
@@ -813,7 +815,7 @@ func (c *NamedUpstreamHTTPClient) Call(ctx context.Context, upstream, pool, retr
 	var bodyBytes []byte
 	if body != nil && method != "GET" && method != "HEAD" {
 		var err error
-		bodyBytes, err = marshalUpstreamJSON(body, upstream)
+		bodyBytes, err = marshalUpstreamJSON(body, relayNamespace(upstream), backendNamespaceSeparator())
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
@@ -959,16 +961,15 @@ func marshalJSONNoSci(v interface{}) ([]byte, error) {
 	return json.Marshal(sanitizeForJSON(v))
 }
 
-// marshalUpstreamJSON adds the selected backend only to outbound JSON-RPC
-// tools/call envelopes. Raw fields preserve numbers and other caller data.
-func marshalUpstreamJSON(body any, upstream string) ([]byte, error) {
+// marshalUpstreamJSON prefixes tool names in outbound JSON-RPC calls.
+// Raw fields preserve metadata and argument precision.
+func marshalUpstreamJSON(body any, upstream string, separator pipeline.NamespaceSeparator) ([]byte, error) {
 	data, err := marshalJSONNoSci(body)
 	if err != nil {
 		return nil, err
 	}
-	name, _ := json.Marshal(upstream)
 	if data[0] != '[' {
-		return setToolCallUpstream(data, name)
+		return setToolCallUpstream(data, upstream, separator)
 	}
 
 	var batch []json.RawMessage
@@ -977,7 +978,7 @@ func marshalUpstreamJSON(body any, upstream string) ([]byte, error) {
 	}
 	changed := false
 	for i, request := range batch {
-		batch[i], err = setToolCallUpstream(request, name)
+		batch[i], err = setToolCallUpstream(request, upstream, separator)
 		if err != nil {
 			return nil, fmt.Errorf("JSON-RPC batch item %d: %w", i, err)
 		}
@@ -989,7 +990,7 @@ func marshalUpstreamJSON(body any, upstream string) ([]byte, error) {
 	return json.Marshal(batch)
 }
 
-func setToolCallUpstream(data, upstream json.RawMessage) (json.RawMessage, error) {
+func setToolCallUpstream(data json.RawMessage, upstream string, separator pipeline.NamespaceSeparator) (json.RawMessage, error) {
 	if data[0] != '{' {
 		return data, nil
 	}
@@ -1009,18 +1010,22 @@ func setToolCallUpstream(data, upstream json.RawMessage) (json.RawMessage, error
 			return nil, fmt.Errorf("tools/call params must be an object: %w", err)
 		}
 	}
-	meta := make(map[string]json.RawMessage)
+	var name string
+	if json.Unmarshal(params["name"], &name) != nil || name == "" {
+		return nil, fmt.Errorf("tools/call params.name is required")
+	}
+	params["name"], _ = json.Marshal(separator.Qualify(upstream, name))
 	if raw := params["_meta"]; len(raw) != 0 && string(raw) != "null" {
+		var meta map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &meta); err != nil {
 			return nil, fmt.Errorf("tools/call params._meta must be an object: %w", err)
 		}
+		for _, key := range []string{"upstream", "endpoint", "via", "method", "verify", "auth", "authorization"} {
+			delete(meta, key)
+		}
+		params["_meta"], _ = json.Marshal(meta)
 	}
-	meta["upstream"] = upstream
-	mergedMeta, err := json.Marshal(meta)
-	if err != nil {
-		return nil, err
-	}
-	params["_meta"] = mergedMeta
+	var err error
 	request["params"], err = json.Marshal(params)
 	if err != nil {
 		return nil, err

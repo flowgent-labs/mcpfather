@@ -112,6 +112,13 @@ type commandITTransport struct {
 
 const exampleRelayUpstream = "mcp-relay-proxy"
 
+func exampleRelayBackends(endpoint string) map[string]map[string]string {
+	return map[string]map[string]string{
+		exampleRelayUpstream:           {"kind": "relay", "endpoint": endpoint},
+		pipeline.DefaultCommandBackend: {"kind": "command", "endpoint": exampleRelayUpstream},
+	}
+}
+
 type exampleCommandUpstream struct {
 	transport pipeline.CommandTransport
 }
@@ -125,6 +132,16 @@ func (u exampleCommandUpstream) CommandTransport(name string) (pipeline.CommandT
 		return nil, fmt.Errorf("unexpected command upstream %q", name)
 	}
 	return u.transport, nil
+}
+
+func (u exampleCommandUpstream) ResolveCommandTarget(spec pipeline.CommandSpec) (pipeline.CommandSpec, error) {
+	if spec.Target != pipeline.DefaultCommandBackend {
+		return spec, fmt.Errorf("unexpected command target %q", spec.Target)
+	}
+	spec.Mode = "jsonrpc2"
+	spec.Transport = exampleRelayUpstream
+	spec.RouteNamespace = spec.Target
+	return spec, nil
 }
 
 func (tr commandITTransport) Send(ctx context.Context, req pipeline.CommandRequest) (pipeline.CommandResponse, error) {
@@ -162,19 +179,14 @@ func TestScenario_CommandJSONRPCRelay(t *testing.T) {
 				}
 			}
 			relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var req struct {
-					pipeline.CommandRequest
-					Params struct {
-						pipeline.CommandParams
-						Output map[string]any `json:"output"`
-					} `json:"params"`
-				}
+				var req pipeline.CommandRequest
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
-				wantOutput := map[string]any{"mode": "file", "path": "nested/" + req.ID + ".json", "max_bytes": float64(512)}
-				if req.JSONRPC != "2.0" || req.Method != "vtools/cmd/exec" || req.ID == "" ||
+				wantOutput := pipeline.CommandRequestOutput{Mode: "file", Path: "nested/" + req.ID + ".json", MaxBytes: 512}
+				if req.JSONRPC != "2.0" || req.Method != pipeline.CommandMethod || req.ID == "" ||
+					req.Name != "command-exec__command_test" ||
 					req.Params.Command != "gcloud" || !reflect.DeepEqual(req.Params.Args, []string{"logging", "read", "a b"}) ||
 					req.Params.Shell != "cmd" || req.Params.Timeout != "2s" || req.Params.Parse != "json" ||
 					req.Params.WorkingDir != "relay-cwd" || len(req.Params.Env) != 0 ||

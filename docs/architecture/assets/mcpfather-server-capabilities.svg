@@ -103,7 +103,7 @@
   <path class="call" d="M948 688H1110"/>
   <circle class="badge" cx="1027" cy="688" r="13"/><text class="number" x="1027" y="688">7</text>
   <text x="962" y="668" class="small">JSON-RPC 2.0</text>
-  <text x="966" y="719" class="small">vtools/cmd/exec</text>
+  <text x="966" y="719" class="small">tools/call</text>
   <path class="call" d="M1298 688H1370"/>
   <circle class="badge" cx="1334" cy="688" r="13"/><text class="number" x="1334" y="688">8</text>
   <text x="1334" y="632" class="small" text-anchor="middle">Shared queue</text>

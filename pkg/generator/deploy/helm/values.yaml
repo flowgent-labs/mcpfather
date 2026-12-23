@@ -141,6 +141,10 @@ mcp_config:
     write_timeout_seconds: 0
     idle_timeout_seconds: 120
 
+  settings:
+    # Defaults to "__". Use "_" for single-underscore peers.
+    namespace_separator: null
+
   # ---- Logging ----
   logging:
     level: 0                  # 0-10 (0=silent, 10=full debug)
@@ -168,7 +172,9 @@ mcp_config:
         task: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
       labels: {}
 
-  # ---- Upstream (outbound) ----
+  # ---- Backends (outbound) ----
+  backends: {}
+  # Compatibility defaults for existing mcp_config.upstream values.
   upstream:
     default:
       endpoint: ""

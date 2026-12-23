@@ -1,0 +1,58 @@
+server:
+  auth:
+    oidc:
+      enabled: false
+  tfs:
+    enabled: true
+
+mgmt:
+  port: 9991
+
+logging:
+  level: 0
+
+settings:
+  namespace_separator: "__"
+
+backends:
+  mcp-relay-proxy:
+    kind: relay
+    endpoint: http://127.0.0.1:8080/
+  clickhouse-mcp:
+    kind: upstream
+    endpoint: https://clickhouse-mcp.internal.example.com/mcp
+
+native_tools:
+  expose:
+    register_all_tools_by_default: false
+
+virtual_tools:
+  - name: clickhouse_etl_job_runs_recent
+    description: Read recent ETL job runs from the configured ClickHouse table.
+    annotations: {readOnlyHint: true}
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        limit: {type: integer, minimum: 1, maximum: 200, default: 10}
+    pipeline:
+      - id: sql
+        kind: jq
+        spec:
+          vars: {limit: $input.limit}
+          expr: >-
+            "SELECT job_name, status, started_at FROM etl_dev.job_runs
+            ORDER BY started_at DESC LIMIT \($limit)"
+      - id: rows
+        kind: proxy
+        spec:
+          relay: mcp-relay-proxy
+          upstream: clickhouse-mcp
+          tool: run_query
+          vars: {query: $sql}
+          timeout: 20s
+      - id: done
+        kind: return
+        spec:
+          from: $rows
+          expr: '.structuredContent // [.content[] | select(.type == "text") | .text]'

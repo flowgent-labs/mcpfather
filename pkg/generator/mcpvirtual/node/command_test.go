@@ -114,7 +114,7 @@ func TestCommandJSONRPCInline(t *testing.T) {
 			Parse: "json", Env: map[string]string{"MODE": "test"}, WorkingDir: "relay",
 			Output: pipeline.CommandRequestOutput{Mode: "inline"},
 		}
-		if req.ID == "" || req.Method != "vtools/cmd/exec" || req.JSONRPC != "2.0" || !reflect.DeepEqual(req.Params, want) {
+		if req.ID == "" || req.Method != pipeline.CommandMethod || req.JSONRPC != "2.0" || !reflect.DeepEqual(req.Params, want) {
 			t.Fatalf("unexpected request: %#v", req)
 		}
 		if _, ok := ctx.Deadline(); !ok {

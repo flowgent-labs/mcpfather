@@ -94,16 +94,72 @@
     },
     "CommandSpec": {
       "additionalProperties": false,
-      "description": "Execute a fixed executable with an argument array. JSON-RPC mode can select a named relay with upstream and publish files to TFS with output_mode: file. Existing file output with a workdir exposes artifact.local_path.",
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "via"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "transport"
+                ]
+              },
+              {
+                "required": [
+                  "target"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "target"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "upstream"
+                  ]
+                },
+                {
+                  "required": [
+                    "transport"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "dependentRequired": {},
+      "description": "Execute a fixed executable with an argument array. target selects a named command execution boundary. A delegated command is sent as a namespaced tools/call.",
       "if": {
         "not": {
-          "properties": {
-            "mode": {
-              "const": "jsonrpc2"
+          "anyOf": [
+            {
+              "required": [
+                "target"
+              ]
+            },
+            {
+              "properties": {
+                "mode": {
+                  "const": "jsonrpc2"
+                }
+              },
+              "required": [
+                "mode"
+              ]
             }
-          },
-          "required": [
-            "mode"
           ]
         }
       },
@@ -174,14 +230,30 @@
           "maxLength": 87384,
           "type": "string"
         },
+        "target": {
+          "type": "string"
+        },
         "timeout": {
           "default": "60s",
           "minLength": 1,
           "type": "string"
         },
+        "transport": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "upstream": {
           "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
+        },
+        "via": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array",
+          "uniqueItems": true
         },
         "working_dir": {
           "type": "string"
@@ -196,6 +268,11 @@
             {
               "required": [
                 "upstream"
+              ]
+            },
+            {
+              "required": [
+                "transport"
               ]
             },
             {
@@ -240,6 +317,12 @@
     "Config": {
       "additionalProperties": false,
       "properties": {
+        "backends": {
+          "additionalProperties": {
+            "$ref": "#/$defs/UpstreamEntryConfig"
+          },
+          "type": "object"
+        },
         "logging": {
           "$ref": "#/$defs/LoggingConfig"
         },
@@ -249,11 +332,26 @@
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
         },
+        "namespace_separator": {
+          "deprecated": true,
+          "enum": [
+            "__",
+            "_"
+          ],
+          "type": "string"
+        },
         "native_tools": {
           "$ref": "#/$defs/NativeToolsConfig"
         },
+        "routing": {
+          "$ref": "#/$defs/RoutingConfig"
+        },
         "server": {
           "$ref": "#/$defs/ServerConfig"
+        },
+        "settings": {
+          "$ref": "#/$defs/RoutingConfig",
+          "deprecated": true
         },
         "upstream": {
           "additionalProperties": {
@@ -561,6 +659,81 @@
       },
       "type": "object"
     },
+    "ProxySpec": {
+      "additionalProperties": false,
+      "description": "Call a fixed upstream MCP tool directly over Streamable HTTP or route tools/call via named MCP Relay proxies.",
+      "if": {
+        "required": [
+          "via"
+        ]
+      },
+      "not": {
+        "required": [
+          "relay",
+          "transport"
+        ]
+      },
+      "properties": {
+        "max_response_bytes": {
+          "default": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "relay": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "timeout": {
+          "default": "30s",
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool": {
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+          "type": "string"
+        },
+        "transport": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "upstream": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "via": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "upstream",
+        "tool"
+      ],
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "relay"
+            ]
+          },
+          {
+            "required": [
+              "transport"
+            ]
+          }
+        ]
+      },
+      "type": "object"
+    },
     "RequireConfig": {
       "additionalProperties": false,
       "properties": {
@@ -639,6 +812,20 @@
         "vars": {
           "additionalProperties": {},
           "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "RoutingConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "namespace_separator": {
+          "default": "__",
+          "enum": [
+            "__",
+            "_"
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -730,6 +917,22 @@
             "properties": {
               "spec": {
                 "$ref": "#/$defs/CallSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "proxy"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/ProxySpec"
               }
             }
           }
@@ -838,6 +1041,7 @@
         "kind": {
           "enum": [
             "call",
+            "proxy",
             "http",
             "command",
             "jq",
@@ -877,6 +1081,12 @@
     "UpstreamAuthConfig": {
       "additionalProperties": false,
       "properties": {
+        "env": {
+          "type": "string"
+        },
+        "header": {
+          "type": "string"
+        },
         "oidc": {
           "$ref": "#/$defs/UpstreamOIDCConfig"
         },
@@ -889,13 +1099,46 @@
     "UpstreamEntryConfig": {
       "additionalProperties": false,
       "properties": {
+        "allow_executables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "auth": {
           "$ref": "#/$defs/UpstreamAuthConfig"
+        },
+        "auth_env": {
+          "type": "string"
+        },
+        "auth_header": {
+          "type": "string"
         },
         "enable_mcp_session_forward": {
           "type": "boolean"
         },
         "endpoint": {
+          "type": "string"
+        },
+        "file_max_bytes": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "prefix_envs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "relay_protocol": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "string"
+        },
+        "url": {
           "type": "string"
         }
       },
@@ -931,6 +1174,9 @@
         "private_key_id": {
           "type": "string"
         },
+        "resource": {
+          "type": "string"
+        },
         "scopes": {
           "type": "string"
         }
@@ -955,6 +1201,9 @@
           "type": "object"
         },
         "name": {
+          "type": "string"
+        },
+        "namespace": {
           "type": "string"
         },
         "pipeline": {
@@ -991,6 +1240,9 @@
         "name": {
           "type": "string"
         },
+        "namespace": {
+          "type": "string"
+        },
         "pipeline": {
           "items": {
             "additionalProperties": {},
@@ -1007,6 +1259,12 @@
   "additionalProperties": true,
   "description": "Schema for mcpfather MCP server configuration ($HOME/.\u003cbinary\u003e/config.yaml). Generated from Go structs in mcpconfig + mcpvirtual/config + mcpvirtual/pipeline.",
   "properties": {
+    "backends": {
+      "additionalProperties": {
+        "$ref": "#/$defs/UpstreamEntryConfig"
+      },
+      "type": "object"
+    },
     "logging": {
       "$ref": "#/$defs/LoggingConfig"
     },
@@ -1016,11 +1274,26 @@
     "middleware": {
       "$ref": "#/$defs/MiddlewareConfig"
     },
+    "namespace_separator": {
+      "deprecated": true,
+      "enum": [
+        "__",
+        "_"
+      ],
+      "type": "string"
+    },
     "native_tools": {
       "$ref": "#/$defs/NativeToolsConfig"
     },
+    "routing": {
+      "$ref": "#/$defs/RoutingConfig"
+    },
     "server": {
       "$ref": "#/$defs/ServerConfig"
+    },
+    "settings": {
+      "$ref": "#/$defs/RoutingConfig",
+      "deprecated": true
     },
     "upstream": {
       "additionalProperties": {

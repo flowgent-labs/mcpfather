@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/config"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
@@ -38,26 +39,48 @@ func NewFromConfig(cfg *config.Config, registry ToolRegistry, httpClient pipelin
 
 // Tools returns all virtual tool entries for registration with an MCP server.
 func (e *Engine) Tools() ([]VirtualToolEntry, error) {
-	if e.config == nil || len(e.config.VirtualTools) == 0 {
+	if e.config == nil {
+		return nil, nil
+	}
+	separator, err := pipeline.ParseNamespaceSeparator(e.config.Routing.EffectiveNamespaceSeparator(e.config.Settings, e.config.NamespaceSeparator))
+	if err != nil {
+		return nil, err
+	}
+	if len(e.config.VirtualTools) == 0 {
 		return nil, nil
 	}
 
 	var entries []VirtualToolEntry
+	names := make(map[string]bool)
 	for _, at := range e.config.VirtualTools {
 		if at.Enabled != nil && !*at.Enabled {
 			continue
 		}
-		entry, err := e.buildTool(at)
+		entry, err := e.buildTool(at, separator)
 		if err != nil {
 			return nil, fmt.Errorf("virtual tool %q: %w", at.Name, err)
 		}
+		if names[entry.Name] {
+			return nil, fmt.Errorf("duplicate virtual tool name %q", entry.Name)
+		}
+		names[entry.Name] = true
 		entries = append(entries, entry)
 	}
 	return entries, nil
 }
 
-func (e *Engine) buildTool(at config.VirtualToolConfig) (VirtualToolEntry, error) {
-	if err := pipeline.Validate(at.Pipeline); err != nil {
+func (e *Engine) buildTool(at config.VirtualToolConfig, separator pipeline.NamespaceSeparator) (VirtualToolEntry, error) {
+	if at.Namespace != "" {
+		if err := separator.ValidateNamespace(at.Namespace); err != nil {
+			return VirtualToolEntry{}, err
+		}
+	}
+	steps, err := resolveCommandTargets(at.Pipeline, e.httpClient)
+	if err != nil {
+		return VirtualToolEntry{}, err
+	}
+	at.Pipeline = steps
+	if err := pipeline.ValidateWithNamespaceSeparator(at.Pipeline, separator); err != nil {
 		return VirtualToolEntry{}, fmt.Errorf("pipeline validation: %w", err)
 	}
 	if err := pipeline.ValidateReferences(at.Pipeline); err != nil {
@@ -69,18 +92,37 @@ func (e *Engine) buildTool(at config.VirtualToolConfig) (VirtualToolEntry, error
 		}
 	}
 
+	var inputKind string
+	switch {
+	case containsStepKind(at.Pipeline, "proxy"):
+		inputKind = "proxy"
+		if at.InputSchema["type"] != "object" {
+			return VirtualToolEntry{}, fmt.Errorf("proxy input_schema must declare type: object")
+		}
+		at.InputSchema = maps.Clone(at.InputSchema)
+		at.InputSchema["additionalProperties"] = false
+		client, ok := e.httpClient.(pipeline.ProxyClient)
+		if !ok {
+			return VirtualToolEntry{}, fmt.Errorf("proxy step requires an upstream MCP client")
+		}
+		if err := validateProxyUpstreams(at.Pipeline, client); err != nil {
+			return VirtualToolEntry{}, err
+		}
+	case containsStepKind(at.Pipeline, "command"):
+		inputKind = "command"
+	}
 	var inputValidator *jsonschema.Schema
-	if containsCommand(at.Pipeline) {
+	if inputKind != "" {
 		var err error
-		inputValidator, err = compileCommandInputSchema(at.InputSchema)
+		inputValidator, err = compileInputSchema(at.InputSchema)
 		if err != nil {
-			return VirtualToolEntry{}, fmt.Errorf("command input_schema: %w", err)
+			return VirtualToolEntry{}, fmt.Errorf("%s input_schema: %w", inputKind, err)
 		}
 	}
-	handler := e.buildHandler(at, inputValidator)
+	handler := e.buildHandler(at, inputValidator, inputKind, separator)
 
 	return VirtualToolEntry{
-		Name:        at.Name,
+		Name:        separator.Qualify(at.Namespace, at.Name),
 		Description: at.Description,
 		InputSchema: at.InputSchema,
 		Annotations: at.Annotations,
@@ -88,7 +130,7 @@ func (e *Engine) buildTool(at config.VirtualToolConfig) (VirtualToolEntry, error
 	}, nil
 }
 
-func (e *Engine) buildHandler(at config.VirtualToolConfig, inputValidator *jsonschema.Schema) func(ctx context.Context, args map[string]interface{}) (*pipeline.CallToolResult, error) {
+func (e *Engine) buildHandler(at config.VirtualToolConfig, inputValidator *jsonschema.Schema, inputKind string, separator pipeline.NamespaceSeparator) func(ctx context.Context, args map[string]interface{}) (*pipeline.CallToolResult, error) {
 	return func(ctx context.Context, args map[string]interface{}) (*pipeline.CallToolResult, error) {
 		if args == nil {
 			args = make(map[string]interface{})
@@ -96,12 +138,29 @@ func (e *Engine) buildHandler(at config.VirtualToolConfig, inputValidator *jsons
 		applyDefaults(at.InputSchema, args)
 		if inputValidator != nil {
 			if err := inputValidator.Validate(args); err != nil {
-				return nil, fmt.Errorf("command input_schema: %w", err)
+				return nil, fmt.Errorf("%s input_schema: %w", inputKind, err)
 			}
 		}
 		executor := NewExecutor(e.registry, e.httpClient)
-		return executor.Execute(ctx, at.Pipeline, args)
+		ctx = pipeline.WithNamespaceSeparator(ctx, separator)
+		return executor.Execute(pipeline.WithCommandToolName(ctx, at.Name), at.Pipeline, args)
 	}
+}
+
+func validateProxyUpstreams(steps []pipeline.StepConfig, client pipeline.ProxyClient) error {
+	for _, step := range steps {
+		switch step.Kind {
+		case "proxy":
+			if err := client.ValidateProxyUpstream(step.Spec.Upstream, step.Spec.RelayBackend(), step.Spec.Via); err != nil {
+				return fmt.Errorf("Step %q: %w", step.ID, err)
+			}
+		case "foreach":
+			if err := validateProxyUpstreams(step.Spec.Pipeline, client); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // applyDefaults merges default values from JSON Schema properties into args.

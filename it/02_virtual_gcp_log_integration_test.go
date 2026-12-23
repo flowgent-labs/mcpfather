@@ -272,7 +272,7 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 			return
 		}
 		params := req.Params
-		if req.Method != "vtools/cmd/exec" || req.ID == "download-42" || params.Command != "gcloud" ||
+		if req.Method != pipeline.CommandMethod || req.ID == "download-42" || params.Command != "gcloud" ||
 			params.WorkingDir != "" || params.Env["KUBE_LOG_LEVEL"] != "1" ||
 			params.Output != (pipeline.CommandRequestOutput{Mode: "file"}) {
 			t.Errorf("unexpected relay request: %#v", req)

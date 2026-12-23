@@ -1,6 +1,13 @@
 package pipeline
 
-import "context"
+import (
+	"context"
+	"regexp"
+)
+
+const NamedUpstreamPattern = `^[A-Za-z0-9_-]+$`
+
+var namedUpstream = regexp.MustCompile(NamedUpstreamPattern)
 
 // StepConfig defines a single step in an virtual tool pipeline.
 type StepConfig struct {
@@ -29,6 +36,13 @@ type StepSpec struct {
 	Query    map[string]interface{} `yaml:"query,omitempty"`   // query params with $ref resolution
 	Headers  map[string]interface{} `yaml:"headers,omitempty"` // extra headers with $ref resolution
 	Body     interface{}            `yaml:"body,omitempty"`    // request body with $ref resolution
+
+	// proxy — also uses upstream, tool and vars
+	Relay            string   `yaml:"relay,omitempty"`
+	Transport        string   `yaml:"transport,omitempty"`
+	Via              []string `yaml:"via,omitempty"`
+	Timeout          string   `yaml:"timeout,omitempty"`
+	MaxResponseBytes *int64   `yaml:"max_response_bytes,omitempty"`
 
 	// jq, return, emit (shared)
 	From string                 `yaml:"from,omitempty"`

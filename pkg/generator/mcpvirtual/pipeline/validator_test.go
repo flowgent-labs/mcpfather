@@ -61,6 +61,21 @@ func TestValidate_CallMissingArgs(t *testing.T) {
 	}
 }
 
+func TestValidate_ProxyRouteAndLimits(t *testing.T) {
+	invalidLimit := int64(0)
+	for _, spec := range []StepSpec{
+		{Upstream: "$input.upstream", Tool: "run_query"},
+		{Upstream: "clickhouse", Transport: "$input.transport", Tool: "run_query"},
+		{Upstream: "clickhouse", Tool: "$input.tool"},
+		{Upstream: "clickhouse", Tool: "run_query", Timeout: "-1s"},
+		{Upstream: "clickhouse", Tool: "run_query", MaxResponseBytes: &invalidLimit},
+	} {
+		if err := Validate([]StepConfig{{ID: "query", Kind: "proxy", Spec: spec}}); err == nil {
+			t.Errorf("proxy accepted invalid route or limits: %+v", spec)
+		}
+	}
+}
+
 func TestValidate_JQMissingExpr(t *testing.T) {
 	steps := []StepConfig{
 		{ID: "step1", Kind: "jq", Spec: StepSpec{From: "$data"}},

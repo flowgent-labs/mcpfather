@@ -5,6 +5,7 @@ package mcputils
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -106,6 +107,9 @@ func LoadConfigFiles(name, configPath, envPath string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &settings); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", configPath, err)
 	}
+	if err := normalizeBackendSettings(settings); err != nil {
+		return nil, err
+	}
 	seen := make(map[string]string)
 	upstreams, _ := settings["upstream"].(map[string]any)
 	for name, entry := range upstreams {
@@ -144,19 +148,19 @@ func LoadConfigFiles(name, configPath, envPath string) (*Config, error) {
 			return nil, fmt.Errorf("configure credentials with MCP__UPSTREAM__<BACKEND>__AUTH__ variables")
 		}
 	}
-	applyEnvToConfig(cfg, env)
-	for name, backend := range cfg.Upstream {
-		if !backend.Auth.OIDC.Enabled {
-			continue
+	overrides := backendEnvironment(env)
+	const separatorEnv = "MCP__ROUTING__NAMESPACE_SEPARATOR"
+	for _, alias := range []string{"MCP__SETTINGS__NAMESPACE_SEPARATOR", "MCP__NAMESPACE_SEPARATOR"} {
+		if legacy, exists := overrides[alias]; exists {
+			if _, configured := overrides[separatorEnv]; !configured {
+				overrides[separatorEnv] = legacy
+			}
+			delete(overrides, alias)
 		}
-		if backend.Endpoint == "" || name == "default" && backend.Endpoint == defaultUpstreamEndpoint {
-			return nil, fmt.Errorf("OIDC requires an explicit upstream.%s.endpoint", name)
-		}
-		switch backend.Auth.OIDC.AuthMethod {
-		case "", "client_secret_basic", "private_key_jwt":
-		default:
-			return nil, fmt.Errorf("unsupported upstream.%s.auth.oidc.auth_method %q", name, backend.Auth.OIDC.AuthMethod)
-		}
+	}
+	applyEnvToConfig(cfg, overrides)
+	if err := validateBackends(cfg, upstreams); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil
@@ -174,6 +178,9 @@ func NewVirtualEngine(registry engine.ToolRegistry) (*engine.Engine, error) {
 		if err := yaml.Unmarshal(data, tools); err != nil {
 			return nil, fmt.Errorf("decode virtual tools: %w", err)
 		}
+		tools.Settings = cfg.Settings
+		tools.Routing = cfg.Routing
+		tools.NamespaceSeparator = cfg.NamespaceSeparator
 	}
 	return engine.NewFromConfig(tools, registry, &NamedUpstreamHTTPClient{})
 }
@@ -554,17 +561,28 @@ func IsDefaultUpstreamEndpoint() bool {
 
 // GetUpstreamToken returns the MCP server credential for the selected upstream.
 func GetUpstreamToken(ctx context.Context, name string) (string, error) {
+	return getUpstreamTokenWithClient(ctx, name, oidcHTTPClient)
+}
+
+func getUpstreamTokenWithClient(ctx context.Context, name string, client *http.Client) (string, error) {
 	cfg := GetConfig()
 	if cfg == nil {
 		return "", nil
 	}
 	upstream := cfg.Upstream[name]
+	if upstream.Auth.Env != "" {
+		value := os.Getenv(upstream.Auth.Env)
+		if value == "" {
+			return "", fmt.Errorf("backend %q authentication environment variable %q is empty", name, upstream.Auth.Env)
+		}
+		return value, nil
+	}
 	if upstream.Auth.OIDC.Enabled {
 		manager := upstreamOIDC[name]
 		if manager == nil {
 			return "", fmt.Errorf("OIDC is not initialized for upstream %q", name)
 		}
-		token, err := manager.accessToken(ctx)
+		token, err := manager.accessToken(ctx, client)
 		if err != nil {
 			return "", fmt.Errorf("upstream %q authentication: %w", name, err)
 		}

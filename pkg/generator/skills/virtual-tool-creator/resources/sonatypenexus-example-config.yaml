@@ -107,9 +107,13 @@ mgmt:
       task: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
     labels: {}
 
+settings:
+  namespace_separator: "__"
+
 # ---- Upstream (outbound) ----
-upstream:
+backends:
   default:
+    kind: upstream
     endpoint: ""               # Nexus Repository API base URL (e.g. https://nexus.example.com)
     enable_mcp_session_forward: true
     auth:
@@ -126,6 +130,7 @@ upstream:
         cookie_token_file: ""
 
   sonatypeiq:
+    kind: upstream
     endpoint: ""               # IQ Server REST API base URL (e.g. https://iq.example.com)
     enable_mcp_session_forward: false
     auth:

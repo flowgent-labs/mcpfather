@@ -198,6 +198,10 @@ func printDefaultConfigYAML() {
 	fmt.Println("    # Completed temporary files older than this are removed by the background clean job.")
 	fmt.Printf("    clean_job_ttl_seconds: \"%d\"\n", mcpconfig.DefaultTFSCleanJobTTLSeconds)
 	fmt.Println()
+	fmt.Println("# ---- Global Settings ----")
+	fmt.Println("settings:")
+	fmt.Println("  namespace_separator: \"__\" # Use \"_\" for single-underscore peers.")
+	fmt.Println()
 	fmt.Println("# ---- Logging ----")
 	fmt.Println("logging:")
 	fmt.Println("  # Controls server-side request/response logging verbosity.")
@@ -231,8 +235,9 @@ func printDefaultConfigYAML() {
 	fmt.Println("# Credentials the server uses to call upstream APIs.")
 	fmt.Println("# The two auth layers are independent — the inbound token is never reused outbound")
 	fmt.Println("# (see MCP Authorization spec: Token Passthrough Prohibition).")
-	fmt.Println("upstream:")
+	fmt.Println("backends:")
 	fmt.Println("  default:")
+	fmt.Println("    kind: upstream")
 	fmt.Println("    endpoint: \"\"               # upstream API base URL (e.g. https://api.example.com)")
 	fmt.Println("    # When true, the MCP session ID is forwarded as X-MCP-Session-ID header.")
 	fmt.Println("    enable_mcp_session_forward: true")
@@ -360,7 +365,7 @@ func main() {
 
 	fmt.Fprintf(os.Stderr, "Upstream endpoint: %s\n", upstreamEndpoint)
 	if isDefault {
-		fmt.Fprintln(os.Stderr, "Warning: upstream endpoint not configured. Using default (httpbin.org/anything) which echoes requests. Set upstream.default.endpoint in config.yaml or MCP__UPSTREAM__DEFAULT__ENDPOINT env var.")
+		fmt.Fprintln(os.Stderr, "Warning: upstream endpoint not configured. Using default (httpbin.org/anything) which echoes requests. Set backends.default.endpoint in config.yaml or MCP__BACKENDS__DEFAULT__ENDPOINT.")
 	}
 
 	// Initialize management endpoints (metrics, tracing)

@@ -15,7 +15,7 @@ type mockRegistry struct {
 }
 
 func TestCommandInputSchemaConstraints(t *testing.T) {
-	validator, err := compileCommandInputSchema(map[string]any{
+	validator, err := compileInputSchema(map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"namespace": map[string]any{"type": "string", "pattern": `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, "maxLength": 63},

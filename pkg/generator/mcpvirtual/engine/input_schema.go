@@ -8,30 +8,30 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-func containsCommand(steps []pipeline.StepConfig) bool {
+func containsStepKind(steps []pipeline.StepConfig, kind string) bool {
 	for _, step := range steps {
-		if step.Kind == "command" || containsCommand(step.Spec.Pipeline) {
+		if step.Kind == kind || containsStepKind(step.Spec.Pipeline, kind) {
 			return true
 		}
 	}
 	return false
 }
 
-type commandSchemaLoader struct{}
+type localSchemaLoader struct{}
 
-func (commandSchemaLoader) Load(url string) (any, error) {
+func (localSchemaLoader) Load(url string) (any, error) {
 	return nil, fmt.Errorf("external schema reference is not supported: %s", url)
 }
 
-func compileCommandInputSchema(schema map[string]any) (*jsonschema.Schema, error) {
+func compileInputSchema(schema map[string]any) (*jsonschema.Schema, error) {
 	schema = maps.Clone(schema)
 	if schema == nil {
 		schema = make(map[string]any)
 	}
 	schema["additionalProperties"] = false
 	compiler := jsonschema.NewCompiler()
-	compiler.UseLoader(commandSchemaLoader{})
-	const resource = "https://mcpfather.invalid/command-input.json"
+	compiler.UseLoader(localSchemaLoader{})
+	const resource = "https://mcpfather.invalid/tool-input.json"
 	if err := compiler.AddResource(resource, schema); err != nil {
 		return nil, err
 	}

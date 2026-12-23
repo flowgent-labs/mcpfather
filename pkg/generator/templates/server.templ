@@ -303,6 +303,9 @@ func buildVirtualHandler(entry pipeline.VirtualToolEntry) func(ctx context.Conte
 		}
 		args := request.GetArguments()
 		if args == nil {
+			if request.GetRawArguments() != nil {
+				return nil, fmt.Errorf("tool arguments must be a JSON object")
+			}
 			args = make(map[string]interface{})
 		}
 		result, err := entry.Handler(ctx, args)

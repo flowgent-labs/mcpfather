@@ -4,18 +4,23 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpconfig"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
 	"gopkg.in/yaml.v3"
 )
 
 // Config represents the virtual tools configuration.
 type Config struct {
-	VirtualTools []VirtualToolConfig `yaml:"virtual_tools"`
+	Routing            mcpconfig.RoutingConfig  `yaml:"routing"`
+	Settings           mcpconfig.RoutingConfig  `yaml:"settings,omitempty"`            // Legacy alias.
+	NamespaceSeparator string                   `yaml:"namespace_separator,omitempty"` // Legacy alias.
+	VirtualTools       []VirtualToolConfig      `yaml:"virtual_tools"`
 }
 
 // VirtualToolConfig defines a single virtual MCP tool.
 type VirtualToolConfig struct {
 	Name        string                 `yaml:"name" schema:"required"`
+	Namespace   string                 `yaml:"namespace,omitempty"`
 	Description string                 `yaml:"description"`
 	Enabled     *bool                  `yaml:"enabled,omitempty"`
 	Annotations map[string]interface{} `yaml:"annotations,omitempty"`

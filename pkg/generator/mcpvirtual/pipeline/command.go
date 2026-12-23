@@ -15,30 +15,35 @@ import (
 )
 
 const (
-	CommandMethod                     = "vtools/cmd/exec"
+	CommandMethod                     = "tools/call"
 	CommandInlineMaxBytes             = 1 << 20
 	CommandStdinMaxBytes              = 64 << 10
 	CommandStdinMaxEncodedBytes       = (CommandStdinMaxBytes + 2) / 3 * 4
 	CommandFileMaxBytes         int64 = 128 << 20
-	CommandUpstreamPattern            = `^[A-Za-z0-9_-]+$`
+	CommandUpstreamPattern            = NamedUpstreamPattern
+	CommandLocalRoute                 = "local"
+	DefaultCommandBackend             = "command-exec"
 )
-
-var commandUpstreamName = regexp.MustCompile(CommandUpstreamPattern)
 
 // CommandSpec is the YAML spec for a command step.
 type CommandSpec struct {
-	Shell       string            `yaml:"shell,omitempty"`
-	Mode        string            `yaml:"mode,omitempty"`
-	Upstream    string            `yaml:"upstream,omitempty"`
-	Command     string            `yaml:"command" schema:"required"`
-	Args        []string          `yaml:"args,omitempty"`
-	StdinBase64 string            `yaml:"stdin_base64,omitempty"`
-	Timeout     string            `yaml:"timeout,omitempty"`
-	Parse       string            `yaml:"parse,omitempty"`
-	Env         map[string]string `yaml:"env,omitempty"`
-	WorkingDir  string            `yaml:"working_dir,omitempty"`
-	OutputMode  string            `yaml:"output_mode,omitempty"`
-	Output      CommandOutput     `yaml:"output,omitempty"`
+	Shell          string            `yaml:"shell,omitempty"`
+	Mode           string            `yaml:"mode,omitempty"`
+	Upstream       string            `yaml:"upstream,omitempty"`
+	Transport      string            `yaml:"transport,omitempty"`
+	Target         string            `yaml:"target,omitempty"`
+	Via            []string          `yaml:"via,omitempty"`
+	Command        string            `yaml:"command" schema:"required"`
+	Args           []string          `yaml:"args,omitempty"`
+	StdinBase64    string            `yaml:"stdin_base64,omitempty"`
+	Timeout        string            `yaml:"timeout,omitempty"`
+	Parse          string            `yaml:"parse,omitempty"`
+	Env            map[string]string `yaml:"env,omitempty"`
+	WorkingDir     string            `yaml:"working_dir,omitempty"`
+	OutputMode     string            `yaml:"output_mode,omitempty"`
+	Output         CommandOutput     `yaml:"output,omitempty"`
+	RouteNamespace string            `yaml:"-"`
+	DirectTFS      bool              `yaml:"-"`
 }
 
 type CommandOutput struct {
@@ -109,9 +114,23 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 		if spec.Mode != "jsonrpc2" {
 			return CommandSpec{}, 0, fmt.Errorf("spec.upstream requires jsonrpc2 mode")
 		}
-		if !commandUpstreamName.MatchString(spec.Upstream) {
+		if !namedUpstream.MatchString(spec.Upstream) {
 			return CommandSpec{}, 0, fmt.Errorf("spec.upstream must be a fixed upstream name")
 		}
+	}
+	if spec.Transport != "" {
+		if spec.Mode != "jsonrpc2" {
+			return CommandSpec{}, 0, fmt.Errorf("spec.transport requires jsonrpc2 mode")
+		}
+		if !namedUpstream.MatchString(spec.Transport) {
+			return CommandSpec{}, 0, fmt.Errorf("spec.transport must be a fixed upstream name")
+		}
+		if spec.Upstream == "" {
+			spec.Upstream = CommandLocalRoute
+		}
+	}
+	if err := validateRelayHops(spec.Transport, spec.Via, DefaultNamespaceSeparator); err != nil {
+		return CommandSpec{}, 0, err
 	}
 	switch spec.Parse {
 	case "":
@@ -150,7 +169,7 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 		switch spec.OutputMode {
 		case "inline":
 		case "file":
-			if spec.Mode != "jsonrpc2" {
+			if spec.Mode != "jsonrpc2" && !spec.DirectTFS {
 				return CommandSpec{}, 0, fmt.Errorf("spec.output_mode=file requires jsonrpc2 mode")
 			}
 		default:
@@ -159,7 +178,7 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 		spec.Output.Mode = spec.OutputMode
 		spec.OutputMode = ""
 	}
-	if err := spec.Output.normalize(spec.Mode == "jsonrpc2"); err != nil {
+	if err := spec.Output.normalize(spec.Mode == "jsonrpc2" || spec.DirectTFS); err != nil {
 		return CommandSpec{}, 0, err
 	}
 	return spec, timeout, nil
@@ -261,6 +280,23 @@ type CommandTransportResolver interface {
 	CommandTransport(upstream string) (CommandTransport, error)
 }
 
+type CommandTargetResolver interface {
+	ResolveCommandTarget(CommandSpec) (CommandSpec, error)
+}
+
+type commandToolNameKey struct{}
+
+func WithCommandToolName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, commandToolNameKey{}, name)
+}
+
+func CommandToolName(ctx context.Context, fallback string) string {
+	if name, ok := ctx.Value(commandToolNameKey{}).(string); ok && name != "" {
+		return name
+	}
+	return fallback
+}
+
 // CommandArtifactStore copies an artifact into the server's TFS and returns its address.
 type CommandArtifactStore func(ctx context.Context, name string, source io.Reader) (string, error)
 
@@ -276,10 +312,38 @@ func CommandArtifactStoreFromContext(ctx context.Context) CommandArtifactStore {
 }
 
 type CommandRequest struct {
-	JSONRPC string        `json:"jsonrpc"`
-	ID      string        `json:"id"`
-	Method  string        `json:"method"`
-	Params  CommandParams `json:"params"`
+	JSONRPC string
+	ID      string
+	Method  string
+	Name    string
+	Params  CommandParams
+}
+
+type commandWireRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      string `json:"id"`
+	Method  string `json:"method"`
+	Params  struct {
+		Name      string        `json:"name"`
+		Arguments CommandParams `json:"arguments"`
+	} `json:"params"`
+}
+
+func (r CommandRequest) MarshalJSON() ([]byte, error) {
+	var wire commandWireRequest
+	wire.JSONRPC, wire.ID, wire.Method = r.JSONRPC, r.ID, r.Method
+	wire.Params.Name, wire.Params.Arguments = r.Name, r.Params
+	return json.Marshal(wire)
+}
+
+func (r *CommandRequest) UnmarshalJSON(data []byte) error {
+	var wire commandWireRequest
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*r = CommandRequest{JSONRPC: wire.JSONRPC, ID: wire.ID, Method: wire.Method,
+		Name: wire.Params.Name, Params: wire.Params.Arguments}
+	return nil
 }
 
 type CommandParams struct {
@@ -314,6 +378,22 @@ type CommandResult struct {
 	Stderr    string           `json:"stderr,omitempty"`
 	Truncated bool             `json:"truncated,omitempty"`
 	Artifact  *CommandArtifact `json:"artifact,omitempty"`
+}
+
+func (r *CommandResult) UnmarshalJSON(data []byte) error {
+	type fields CommandResult
+	var wire struct {
+		fields
+		StructuredContent *fields `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.StructuredContent != nil {
+		wire.fields = *wire.StructuredContent
+	}
+	*r = CommandResult(wire.fields)
+	return nil
 }
 
 type CommandArtifact struct {

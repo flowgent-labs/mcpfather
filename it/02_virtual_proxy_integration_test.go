@@ -1,0 +1,337 @@
+package tests
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
+)
+
+func clickHouseProxyExample(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(repoRoot(t), "pkg/generator/skills/virtual-tool-creator/resources/clickhouse-proxy-example-config.yaml")
+	cfg, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(cfg)
+}
+
+func TestE2E_VirtualTool_ClickHouseProxy(t *testing.T) {
+	const (
+		name      = "clickhouse_etl_job_runs_recent"
+		session   = "clickhouse-session"
+		protocol  = "2025-03-26"
+		selectSQL = "SELECT job_name, status, started_at FROM etl_dev.job_runs ORDER BY started_at DESC LIMIT "
+	)
+	var requests, closed atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path != "/mcp" || r.Header.Get("Authorization") != "Bearer gateway-token" {
+			t.Error("proxy did not use the configured endpoint and credential")
+			http.Error(w, "unexpected route or credential", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			if r.Header.Get("Mcp-Session-Id") != session {
+				t.Error("proxy closed the wrong session")
+			}
+			closed.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+			Params  struct {
+				Name      string            `json:"name"`
+				Arguments map[string]string `json:"arguments"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || r.Method != http.MethodPost || req.JSONRPC != "2.0" {
+			t.Errorf("unexpected MCP request: %+v (%v)", req, err)
+			http.Error(w, "invalid test request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			if r.Header.Get("Mcp-Session-Id") != "" {
+				t.Error("upstream initialization received an inbound MCP session")
+			}
+			w.Header().Set("Mcp-Session-Id", session)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":%q,"capabilities":{"tools":{}},"serverInfo":{"name":"clickhouse-test","version":"1"}}}`, req.ID, protocol)
+			return
+		}
+		if r.Header.Get("Mcp-Session-Id") != session || r.Header.Get("Mcp-Protocol-Version") != protocol {
+			t.Error("proxy did not use the negotiated upstream session and protocol")
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		query := req.Params.Arguments["query"]
+		if req.Method != "tools/call" || req.Params.Name != "run_query" || len(req.Params.Arguments) != 1 || !strings.HasPrefix(query, selectSQL) || string(req.ID) == "2" {
+			t.Errorf("unexpected proxied call: %+v", req)
+			http.Error(w, "unexpected tool call", http.StatusBadRequest)
+			return
+		}
+		switch strings.TrimPrefix(query, selectSQL) {
+		case "10":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"unprojected text"}],"structuredContent":{"rows":[{"job_name":"daily","status":"success","started_at_ns":9223372036854775809}]}}}`, req.ID)
+		case "200":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"empty rows\"}]}}\n\n", req.ID)
+		case "11":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"upstream detail"}}`, req.ID)
+		case "12":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"private error detail"}],"isError":true}}`, req.ID)
+		case "13":
+			fmt.Fprint(w, `{"jsonrpc":"2.0","id":"wrong-id","result":{"content":[]}}`)
+		case "14":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":%q}]}}`, req.ID, strings.Repeat("x", 1<<20))
+		case "15":
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+		default:
+			t.Errorf("unexpected SQL query %q", query)
+			http.Error(w, "unexpected query", http.StatusBadRequest)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := strings.Replace(clickHouseProxyExample(t), "          relay: mcp-relay-proxy\n", "", 1)
+	cleanup, gateway := startMultiUpstreamServer(t, genProject(t, "", ""), t.TempDir(), cfg,
+		"MCP__UPSTREAM__CLICKHOUSE_MCP__ENDPOINT="+upstream.URL+"/mcp",
+		"MCP__UPSTREAM__CLICKHOUSE_MCP__AUTH__STATIC__WEB_TOKEN=gateway-token",
+	)
+	defer cleanup()
+
+	resp, _ := mcpHTTPCall(t, gateway, "tools/list", nil)
+	var listed struct {
+		Result struct {
+			Tools []struct{ Name string }
+		}
+	}
+	err := json.NewDecoder(resp.Body).Decode(&listed)
+	resp.Body.Close()
+	if err != nil || len(listed.Result.Tools) != 1 || listed.Result.Tools[0].Name != name || requests.Load() != 0 {
+		t.Fatalf("expected only the local wrapper in tools/list, got %+v (%v)", listed, err)
+	}
+	for _, input := range []map[string]any{
+		{"limit": 201}, {"limit": "10"}, {"query": "SELECT 1"}, {"tool": "list_databases"},
+	} {
+		mcpCallVirtualToolError(t, gateway, name, input)
+	}
+	mcpCallVirtualToolError(t, gateway, "run_query", nil)
+	if requests.Load() != 0 {
+		t.Fatal("an undeclared or invalid tool call reached the upstream")
+	}
+
+	resp, _ = mcpHTTPCallWithAuth(t, gateway, "agent-token", "tools/call", map[string]any{"name": name})
+	var output virtualToolRPCResponse
+	err = json.NewDecoder(resp.Body).Decode(&output)
+	resp.Body.Close()
+	if err != nil || output.Error != nil || output.Result.IsError || len(output.Result.Content) != 1 {
+		t.Fatalf("expected a successful proxied query, got %+v (%v)", output, err)
+	}
+	result := output.Result.Content[0].Text
+	if !strings.Contains(result, `"job_name": "daily"`) || !strings.Contains(result, "9223372036854775809") || strings.Contains(result, "unprojected text") {
+		t.Fatalf("unexpected projected tool output: %s", result)
+	}
+	if got := mcpCallVirtualTool(t, gateway, name, map[string]any{"limit": 200}); !strings.Contains(got, "empty rows") {
+		t.Fatalf("unexpected SSE tool output: %s", got)
+	}
+	for _, test := range []struct {
+		limit   int
+		message string
+	}{
+		{11, "JSON-RPC error -32602"},
+		{12, "reported a tool error"},
+		{13, "response ID"},
+		{14, "upstream response exceeds"},
+		{15, "HTTP 307"},
+	} {
+		got := mcpCallVirtualToolError(t, gateway, name, map[string]any{"limit": test.limit})
+		if !strings.Contains(got, test.message) || strings.Contains(got, "private error detail") {
+			t.Errorf("limit %d: want %q in the error, got %q", test.limit, test.message, got)
+		}
+	}
+	if got := closed.Load(); got != 7 {
+		t.Fatalf("closed %d upstream sessions, want 7", got)
+	}
+}
+
+func TestE2E_VirtualTool_NamedRelayTransport(t *testing.T) {
+	for _, separator := range []string{"__", "_"} {
+		t.Run(separator, func(t *testing.T) { testNamedRelayTransport(t, separator) })
+	}
+}
+
+func testNamedRelayTransport(t *testing.T, separator string) {
+	var calls atomic.Int32
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var req struct {
+			Method string
+			ID     json.RawMessage
+			Params struct {
+				Name      string
+				Arguments map[string]any
+				Meta      json.RawMessage `json:"_meta"`
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if req.Method != pipeline.CommandMethod || len(req.Params.Meta) != 0 ||
+			r.Header.Get("X-Relay-Token") != "relay-fixture" {
+			t.Errorf("wrong method, metadata or credentials on the relay link")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Params.Name {
+		case strings.Join([]string{"relay-west", "clickhouse-mcp", "run_query"}, separator):
+			const want = "SELECT job_name, status, started_at FROM etl_dev.job_runs ORDER BY started_at DESC LIMIT 10"
+			if req.Params.Arguments["query"] != want {
+				t.Error("wrong query argument")
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[],"structuredContent":{"status":"ready"}}}`, req.ID)
+		case "relay-exec" + separator + "host_command":
+			if req.Params.Arguments["command"] != "printf" {
+				t.Error("wrong command argument")
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[],"structuredContent":{"exit_code":0,"stdout":"relay-fixture"}}}`, req.ID)
+		default:
+			t.Errorf("unexpected routed tool %q", req.Params.Name)
+			http.Error(w, "unexpected tool", http.StatusBadRequest)
+		}
+	}))
+	defer relay.Close()
+	t.Setenv("TEST_NAMED_RELAY_HEADER", "relay-fixture")
+	example := clickHouseProxyExample(t)
+	example = strings.Replace(example, "backends:\n", `backends:
+  relay-exec: {kind: command, endpoint: mcp-relay-proxy}
+  direct-exec: {kind: command, allow_executables: [printf], prefix_envs: [KUBE_]}
+`, 1)
+	example = strings.Replace(example, "    endpoint: http://127.0.0.1:8080/", `    endpoint: http://127.0.0.1:8080/
+    auth_header: X-Relay-Token
+    auth_env: TEST_NAMED_RELAY_HEADER`, 1)
+	example = strings.Replace(example, "          relay: mcp-relay-proxy\n", "          relay: mcp-relay-proxy\n          via: [relay-west]\n", 1)
+	const command = `
+  - name: host_command
+    namespace: %[1]s
+    input_schema: {type: object}
+    pipeline:
+      - id: host
+        kind: command
+        spec:
+          mode: jsonrpc2
+          target: %[1]s
+          command: printf
+          args: ['direct-fixture']
+      - id: done
+        kind: return
+        spec: {from: $host.stdout}
+`
+	project := genProject(t, "", "")
+	for _, target := range []string{"relay-exec", "direct-exec"} {
+		t.Run(target, func(t *testing.T) {
+			cfg := example + fmt.Sprintf(command, target)
+			if separator != "__" {
+				cfg = strings.Replace(cfg, "namespace_separator: \"__\"", fmt.Sprintf("namespace_separator: %q", separator), 1)
+			}
+			if target == "direct-exec" {
+				cfg += `
+  - name: host_file
+    namespace: direct-exec
+    input_schema: {type: object}
+    pipeline:
+      - id: host
+        kind: command
+        spec:
+          target: direct-exec
+          command: printf
+          args: ['file-fixture']
+          output_mode: file
+      - id: done
+        kind: return
+        spec: {from: $host.artifact.url}
+`
+			}
+			cleanup, gateway := startMultiUpstreamServer(t, project, t.TempDir(), cfg,
+				"MCP__BACKENDS__MCP_RELAY_PROXY__ENDPOINT="+relay.URL,
+			)
+			defer cleanup()
+			if target == "relay-exec" {
+				if got := mcpCallVirtualTool(t, gateway, "clickhouse_etl_job_runs_recent", nil); !strings.Contains(got, `"status": "ready"`) {
+					t.Fatalf("unexpected relayed query result: %s", got)
+				}
+			}
+			mcpCallVirtualToolError(t, gateway, "host_command", nil)
+			want := "relay-fixture"
+			if target == "direct-exec" {
+				want = "direct-fixture"
+			}
+			if got := mcpCallVirtualTool(t, gateway, target+separator+"host_command", nil); got != want {
+				t.Fatalf("command result = %q, want %q", got, want)
+			}
+			if target == "direct-exec" {
+				link := mcpCallVirtualTool(t, gateway, "direct-exec"+separator+"host_file", nil)
+				response, err := http.Get(link)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(response.Body)
+				response.Body.Close()
+				if err != nil || response.StatusCode != http.StatusOK || string(data) != "file-fixture" {
+					t.Fatalf("local command artifact: status %d, data %q (%v)", response.StatusCode, data, err)
+				}
+			}
+		})
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected two calls across Relay, got %d", got)
+	}
+}
+
+func TestE2E_VirtualTool_ConnectRejectsHTTPDestinations(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("plaintext destination reached Relay through %s", r.Method)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+	}))
+	defer relay.Close()
+
+	project := genProject(t, "", "")
+	for _, test := range []struct {
+		name string
+		env  []string
+	}{
+		{"mcp", []string{"MCP__UPSTREAM__CLICKHOUSE_MCP__ENDPOINT=http://127.0.0.1:1/mcp"}},
+		{"oidc_discovery", []string{
+			"MCP__UPSTREAM__CLICKHOUSE_MCP__AUTH__OIDC__ENABLED=true",
+			"MCP__UPSTREAM__CLICKHOUSE_MCP__AUTH__OIDC__DISCOVERY_URL=http://127.0.0.1:1/.well-known/openid-configuration",
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := append([]string{
+				"MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT=" + relay.URL,
+				"MCP__UPSTREAM__MCP_RELAY_PROXY__RELAY_PROTOCOL=connect",
+			}, test.env...)
+			cleanup, gateway := startMultiUpstreamServer(t, project, t.TempDir(), clickHouseProxyExample(t), env...)
+			defer cleanup()
+			msg := mcpCallVirtualToolError(t, gateway, "clickhouse_etl_job_runs_recent", nil)
+			if test.name == "oidc_discovery" && !strings.Contains(msg, "requires an HTTPS request destination") {
+				t.Fatalf("expected the CONNECT HTTPS requirement, got %q", msg)
+			}
+		})
+	}
+}

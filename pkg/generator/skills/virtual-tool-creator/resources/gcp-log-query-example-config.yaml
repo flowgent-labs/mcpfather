@@ -11,14 +11,27 @@ mgmt:
 logging:
   level: 0
 
-upstream:
+settings:
+  namespace_separator: "__"
+
+backends:
   mcp-relay-proxy:
+    kind: relay
     endpoint: http://127.0.0.1:8080/
+  command-exec:
+    kind: command
+    endpoint: mcp-relay-proxy
+  # direct-exec:
+  #   kind: command
+  #   allow_executables: [gcloud]
+  #   prefix_envs: [KUBE_]
+  #   timeout: 60s
 
 native_tools: {} # Set expose to select native tools.
 
 virtual_tools:
   - name: gcp_log_query
+    # namespace: command-exec  # Publish the optional namespaced tool.
     description: Query Cloud Logging by UTC time range, optional resource and workload filters, and a keyword; return a TFS artifact address.
     input_schema: &gcp_log_input
       type: object
@@ -146,8 +159,7 @@ virtual_tools:
         id: logs
         kind: command
         spec:
-          mode: jsonrpc2
-          upstream: mcp-relay-proxy
+          target: command-exec
           shell: bash
           command: gcloud
           env: {KUBE_LOG_LEVEL: '1'}

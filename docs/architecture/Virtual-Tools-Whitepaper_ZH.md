@@ -7,7 +7,7 @@
 | 更新日期 | 2026-12-20 |
 | 类型 | Architecture / Interface Specification |
 | 范围 | OpenAPI 生成、原生工具、虚拟工具、Relay 与 TFS |
-| 对照版本 | [English](MCPFather-Native-Virtual-Tools-Whitepaper.md) |
+| 对照版本 | [English](Virtual-Tools-Whitepaper.md) |
 
 目录：[Abstract](#abstract) · [Motivation](#motivation) · [Specification](#specification) · [Rationale](#rationale) · [Backwards Compatibility](#backwards-compatibility) · [Reference Implementation](#reference-implementation) · [Security Considerations](#security-considerations) · [Test Cases](#test-cases) · [References](#references)
 
@@ -155,7 +155,7 @@ virtual_tools:
 
 ### 6. Command 场景与 Relay 契约
 
-command 适合调用运维方批准的 CLI，例如只读诊断和日志导出。`mode: direct` 在生成服务所在的主机启动程序。`mode: jsonrpc2` 把 `vtools/cmd/exec` POST 到 `spec.upstream` 选中的完整 endpoint。地址与凭据来自 `upstream.<name>`。
+command 适合调用运维方批准的 CLI，例如只读诊断和日志导出。`mode: direct` 在生成服务所在的主机启动程序。`spec.target` selects a command backend. Delegated calls use namespaced `tools/call`.
 
 以下步骤读取前序 `pod` 步骤选中的 Pod。可将后端配置为 `upstream.mcp-relay-proxy.endpoint: http://127.0.0.1:8080/`。
 
@@ -163,8 +163,7 @@ command 适合调用运维方批准的 CLI，例如只读诊断和日志导出�
 id: logs
 kind: command
 spec:
-  mode: jsonrpc2
-  upstream: mcp-relay-proxy
+  target: command-exec
   shell: bash
   command: kubectl
   args: [logs, 'pod/{{.pod}}', '--namespace=workloads', '--tail=50']
@@ -173,21 +172,24 @@ spec:
   output_mode: file
 ```
 
-MCPFather 先渲染 argv。命令 ID 独立于 Agent 发起的 MCP 请求 ID。配置的 `output_mode` 在 Relay 报文里仍对应 `params.output.mode`。
+MCPFather 先渲染 argv。命令 ID 独立于 Agent 发起的 MCP 请求 ID。配置的 `output_mode` 在 Relay 报文里仍对应 `params.arguments.output.mode`。
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": "cmd-example",
-  "method": "vtools/cmd/exec",
+  "method": "tools/call",
   "params": {
-    "shell": "bash",
-    "command": "kubectl",
-    "args": ["logs", "pod/example-api-0", "--namespace=workloads", "--tail=50"],
-    "env": {"KUBECONFIG": "$HOME/.kube/config.gke.myproject_automation", "KUBE_LOG_LEVEL": "1"},
-    "timeout": "30s",
-    "parse": "text",
-    "output": {"mode": "file"}
+    "name": "command-exec__pod_logs",
+    "arguments": {
+      "shell": "bash",
+      "command": "kubectl",
+      "args": ["logs", "pod/example-api-0", "--namespace=workloads", "--tail=50"],
+      "env": {"KUBECONFIG": "$HOME/.kube/config.gke.myproject_automation", "KUBE_LOG_LEVEL": "1"},
+      "timeout": "30s",
+      "parse": "text",
+      "output": {"mode": "file"}
+    }
   }
 }
 ```
@@ -199,14 +201,17 @@ Proxy 将请求入队。宿主机 Relay 校验程序和环境变量，执行命�
   "jsonrpc": "2.0",
   "id": "cmd-example",
   "result": {
-    "exit_code": 0,
-    "stderr": "",
-    "artifact": {
-      "host_path": "/host/project/.cache/command.log",
-      "vm_path": "/workspace/.cache/artifacts/command.log",
-      "line_count": 1,
-      "size_bytes": 12,
-      "truncated": false
+    "content": [],
+    "structuredContent": {
+      "exit_code": 0,
+      "stderr": "",
+      "artifact": {
+        "host_path": "/host/project/.cache/command.log",
+        "vm_path": "/workspace/.cache/artifacts/command.log",
+        "line_count": 1,
+        "size_bytes": 12,
+        "truncated": false
+      }
     }
   }
 }

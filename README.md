@@ -28,7 +28,7 @@
 
 OpenCode, Codex and Claude Code discover **native tools** and **virtual tools** from the same generated server. A native handler maps one OpenAPI operation to its business HTTP request. A virtual tool runs a YAML pipeline that can call native tools, make named HTTP requests, reshape JSON with jq, run item pipelines with `foreach` and `emit`, and execute local or Relay commands. TFS delivers temporary files alongside MCP tool results.
 
-[Architecture whitepaper](docs/architecture/MCPFather-Native-Virtual-Tools-Whitepaper.md) · [中文架构白皮书](docs/architecture/MCPFather-Native-Virtual-Tools-Whitepaper_ZH.md) · [Relay sequence diagram](docs/architecture/assets/mcpfather-command-relay-flow.svg) · [Use-case verifiers](use-cases/verifiers/README.md)
+[Architecture whitepaper](docs/architecture/Virtual-Tools-Whitepaper.md) · [中文架构白皮书](docs/architecture/Virtual-Tools-Whitepaper_ZH.md) · [Relay sequence diagram](docs/architecture/assets/mcpfather-command-relay-flow.svg) · [Use-case verifiers](use-cases/verifiers/README.md)
 
 ## Quick Start
 
@@ -433,11 +433,47 @@ The QoS-style names communicate retry intent without promising application-level
 success. Omitted references use process-wide built-ins: pool limits `32/32/32`,
 disabled request timeout, and `max_retries: 0`.
 
+#### MCP proxy steps
+
+`kind: proxy` publishes a tool with a local name and a validated `input_schema`, then calls one configured tool on a remote MCP server. Agents discover the local tools through the gateway's `tools/list`.
+
+| Field | Purpose |
+|---|---|
+| `spec.upstream` | Fixed target name. For namespaced relay calls, the destination Relay resolves it in its backend table. For direct or CONNECT calls, MCPFather resolves it in its own backend table. |
+| `spec.relay` | Optional name in MCPFather's `backends` pointing to the Relay Proxy HTTP endpoint. Omit it for direct Streamable HTTP. |
+| `spec.via` | Up to four additional Relay namespaces, in traversal order after the initial Relay selected by `spec.relay`. |
+| `spec.tool` | Required fixed upstream tool name. |
+| `spec.vars` | Upstream argument names mapped to static values or pipeline references. Omit it for a tool with no arguments. |
+| `spec.timeout` | Time budget for the direct call or for waiting for Relay. Defaults to `30s`. |
+| `spec.max_response_bytes` | Per-response HTTP body limit at MCPFather. Defaults to 1 MiB. |
+
+MCPFather applies schema defaults and rejects undeclared arguments. A Relay-bound call sends `tools/call` with `params.name: clickhouse-mcp__run_query`. A two-hop route adds the next Relay backend name as the outermost prefix, for example `relay-west__clickhouse-mcp__run_query`. Each relay consumes the first prefix and looks up its own configured backend. Transport selection is independent of the tool name.
+
+Legacy proxy steps can still use `spec.transport` for the Relay entry. The [ClickHouse example](./pkg/generator/skills/virtual-tool-creator/resources/clickhouse-proxy-example-config.yaml) maps a bounded row limit to a fixed SELECT. In mailbox mode, configure the actual ClickHouse endpoint and authentication in the final Relay's `relayer.server.backends.clickhouse-mcp`. Set `spec.relay` to the first Relay entry in MCPFather's `backends`. If using the optional Standard CONNECT listener with `relay_protocol: connect`, list the permitted HTTPS origins as named Relay backends and configure the OIDC discovery URL and upstream credentials in MCPFather. [Relay configuration](https://github.com/flowgent-labs/mcp-relay)
+
 #### Command steps
 
-`kind: command` runs a fixed executable. Use `{{.input.field}}`, `{{.step_id.field}}`, or a foreach variable in `spec.args`. Each argument remains one argv element. `mode: direct` starts the process locally. With `mode: jsonrpc2`, set `spec.upstream` to the key of a configured `upstream` entry. The server posts `vtools/cmd/exec` to that entry's exact `endpoint` using its configured credentials and matches the response by request ID. An embedded caller can omit `spec.upstream` and use `engine.RegisterCommandTransport` to supply a custom transport. `shell` describes the relay environment. The default timeout is `60s`.
+`kind: command` runs a fixed executable. Each arg stays one argv element. Choose an execution boundary with `spec.target`. A local command backend uses `allow_executables` and `prefix_envs`. A delegated command backend points to a Relay endpoint or a named Relay entry. Its namespace is the target backend name in the forwarded `tools/call`, and rendered argv goes in `params.arguments`.
 
-Keep flags, subcommands and `--` static. Templates supply values only, such as `'--namespace={{.input.namespace}}'`. MCPFather validates declared inputs against `input_schema`, rejects control characters and leading dashes in rendered values, and enforces 4,096 bytes per argument and 16,384 bytes overall. Relay Server rechecks argv with its own flag allowlist and does not expand `$VAR` in arguments. Override `upstream.mcp-relay-proxy.endpoint` with `MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT`; no `default` alias is required for these command nodes.
+```yaml
+backends:
+  mcp-relay-proxy:
+    kind: relay
+    endpoint: http://127.0.0.1:8080/
+  direct-exec:
+    kind: command
+    allow_executables: [gcloud, kubectl]
+    prefix_envs: [KUBE_, KUBECONFIG]
+    timeout: 60s
+  command-exec:
+    kind: command
+    endpoint: mcp-relay-proxy
+    timeout: 60s
+```
+
+In a virtual tool, set `namespace: command-exec` to expose a tool such as `command-exec__gcp_log_query`, and set `target: command-exec` on its command step. A local deployment can select `target: direct-exec` with the same command template. The public `namespace` controls discovery and is independent of the execution target. Legacy `upstream` configuration and command steps using `mode` plus `upstream` or `transport` load without edits. Legacy Relay commands use the `command-exec` namespace. Update both ends of the Relay connection to use the new wire format.
+
+Keep flags, subcommands and `--` static. Templates supply values only, such as `'--namespace={{.input.namespace}}'`. MCPFather validates declared inputs against `input_schema`, rejects control characters and leading dashes in rendered values, and enforces 4,096 bytes per argument and 16,384 bytes overall. Relay Server rechecks argv with its own flag allowlist and does not expand `$VAR` in arguments. Override `backends.mcp-relay-proxy.endpoint` with `MCP__BACKENDS__MCP_RELAY_PROXY__ENDPOINT`.
 
 Inline output is the default and can be selected with `output_mode: inline`. It provides `exit_code`, `stdout`, and `stderr`. Each stream is capped at 1 MiB. A nonzero exit code still produces a step result. With `parse: json`, valid JSON is decoded and incomplete or invalid JSON is retained as text.
 
@@ -474,7 +510,7 @@ start_time: "2026-12-20T01:00:00Z"
 end_time: "2026-12-20T02:00:00Z"
 ```
 
-`gcp_log_download` accepts the same query inputs. Both GCP tools select `mcp-relay-proxy` through `spec.upstream`. Set `upstream.mcp-relay-proxy.endpoint` to the relay's HTTP address. To migrate an existing config, move the URL from `middleware.command_relay_endpoint` to this upstream entry and add `spec.upstream: mcp-relay-proxy` to each relay command step. On Relay Server, allow `gcloud` in `server.command.allow_commands.bash`, run it under an account with Cloud Logging read permissions, and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The signed HTTP URL can be reused within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
+`gcp_log_download` accepts the same query inputs. Both GCP tools use `target: command-exec`, which delegates to `backends.mcp-relay-proxy`. Set that Relay backend's endpoint to its HTTP address. On Relay Server, allow `gcloud` under the `command-exec` backend's permissions, run it under an account with Cloud Logging read permissions, and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The signed HTTP URL can be reused within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
 
 #### Cloud Storage files
 
@@ -500,13 +536,18 @@ The `*_platdev` tools default to their configured target and reject overrides. R
 
 Both templates execute `gcloud alpha bq query` as a literal argv, without a shell wrapper or a separate `psql` or `bq` binary. Use a recent Cloud SDK with the `alpha` component and verify `gcloud alpha bq query --help` on the Relay host. With a custom Relay policy, allow `Bash(gcloud alpha bq query *)` and the flags `--project`, `--location`, `--format`, `--quiet`, and `--no-use-legacy-sql`. Restrict query-job, dataset, and Connection access through IAM. [gcloud query reference](https://docs.cloud.google.cn/sdk/gcloud/reference/alpha/bq/query) · [Cloud SQL federated queries](https://docs.cloud.google.com/bigquery/docs/cloud-sql-federated-queries)
 
-#### Upstream metadata on forwarded MCP calls
+#### Namespaces on forwarded MCP calls
 
-When a native tool or an HTTP pipeline step sends a JSON-RPC 2.0 `tools/call` body, MCPFather sets `params._meta.upstream` to the selected upstream configuration key and retains the other metadata fields. Generated native tools use `default`. An HTTP step with `upstream: sonarqube` sends `"_meta":{"upstream":"sonarqube"}` inside `params`. The annotation is applied to the outbound body.
+When a native tool or an HTTP pipeline step forwards a JSON-RPC 2.0 `tools/call`, MCPFather prefixes the outbound `params.name` with the selected backend key when that backend is a Relay. Generated native tools use `default`. An HTTP step with `upstream: sonarqube` sends a tool name such as `sonarqube__issues`. Protocol metadata is preserved, and legacy routing and credential keys are removed from `_meta`.
+
+The examples set `settings.namespace_separator` to `"__"` (the default). Set it to `"_"` for single-underscore peers. MCPFather resolves the separator from `routing.namespace_separator`, then `settings.namespace_separator`, then the older root `namespace_separator` key. The environment overrides follow the same order, starting with `MCP__ROUTING__NAMESPACE_SEPARATOR`. Configure the same value in each Relay Server's `relayer.server.namespace_separator` along the route. Each hop splits at the first occurrence. Backend and virtual-tool namespace identifiers cannot contain the active delimiter or end in an underscore. Tool suffixes retain every underscore. Changing the separator changes the names advertised to clients. The [legacy fixtures](pkg/generator/skills/virtual-tool-creator/resources/legacy/) preserve the older `upstream` format for comparison and integration tests.
+
+See the [AgentGateway comparison](docs/advantages/VS-AgentGateway.md) for the separate roles of perimeter gateways and business tool pipelines.
 
 ```yaml
-upstream:
+backends:
   sonarqube:
+    kind: relay
     endpoint: https://sonarqube-mcp.example.com
 virtual_tools:
   - name: forward_sonarqube_call
@@ -531,7 +572,7 @@ virtual_tools:
 
 #### Kubernetes and Flink troubleshooting
 
-Add the example entries to `virtual_tools` in the generated server's `config.yaml` and set `upstream.mcp-relay-proxy.endpoint`. The basic and Flink command steps select that relay through `spec.upstream`. Install `kubectl` and, for the Envoy route tool, `egctl` on the relay execution host. Start Relay Server with `MCP_RELAY_COMMAND_ENV_KUBECONFIG="$HOME/.kube/config.gke.myproject_automation"` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL=1`. Relay expands each requested environment value using its execution environment and matches it against the corresponding exported command value. Generic tools accept `namespace`; `*_for_platdev` examples fix it in the pipeline. Use `k8s_basic_configmap_yaml` for the full ConfigMap and `k8s_flink_deployment_describe` for an application-mode FlinkDeployment. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
+Add the example entries to `virtual_tools` in the generated server's `config.yaml` and set `backends.mcp-relay-proxy.endpoint`. The basic and Flink command steps use `target: command-exec`, which delegates to that Relay. Install `kubectl` and, for the Envoy route tool, `egctl` on the relay execution host. Start Relay Server with `MCP_RELAY_COMMAND_ENV_KUBECONFIG="$HOME/.kube/config.gke.myproject_automation"` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL=1`. Relay expands each requested environment value using its execution environment and matches it against the corresponding exported command value. Generic tools accept `namespace`; `*_for_platdev` examples fix it in the pipeline. Use `k8s_basic_configmap_yaml` for the full ConfigMap and `k8s_flink_deployment_describe` for an application-mode FlinkDeployment. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
 
 The DNS probe runs `nslookup` for a Service name or reads `/etc/resolv.conf` from the configured diagnostics Pod. Set the allowed probe namespace, Pod, container and cluster domain in the recipe, and scope the probe credential to the intended Pod and `pods/exec`. The Envoy route tool takes its own `namespace` and `pod` and uses `egctl` to port-forward to the configured proxy's admin endpoint. [Kubernetes DNS diagnostics](https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/) · [Envoy Gateway egctl](https://gateway.envoyproxy.io/docs/tasks/operations/egctl/)
 

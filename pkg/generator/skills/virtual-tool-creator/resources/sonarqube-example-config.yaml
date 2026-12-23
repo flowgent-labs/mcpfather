@@ -71,9 +71,13 @@ mgmt:
       task: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
     labels: {}                 # static labels added to every metric
 
+settings:
+  namespace_separator: "__"
+
 # ---- Backend (outbound upstream) ----
-upstream:
+backends:
   default:
+    kind: upstream
     endpoint: ""               # primary upstream API base URL (e.g. https://api.example.com)
     # When true, the MCP session ID is forwarded as X-MCP-Session-ID header.
     enable_mcp_session_forward: true
@@ -95,6 +99,7 @@ upstream:
 
   # Additional named backends referenced by http pipeline steps.
   # sonarqube:
+  #   kind: upstream
   #   endpoint: https://sonarqube.example.com
   #   enable_mcp_session_forward: true
   #   auth:

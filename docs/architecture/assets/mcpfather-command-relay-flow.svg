@@ -44,7 +44,7 @@
 
   <path class="message" d="M484 281H831"/>
   <circle class="badge" cx="509" cy="264" r="12"/><text class="number" x="509" y="264">2</text>
-  <text x="530" y="269" class="body">POST vtools/cmd/exec with rendered argv</text>
+  <text x="530" y="269" class="body">POST tools/call with namespaced name</text>
 
   <path class="message" d="M831 342H1181"/>
   <circle class="badge" cx="856" cy="325" r="12"/><text class="number" x="856" y="325">3</text>

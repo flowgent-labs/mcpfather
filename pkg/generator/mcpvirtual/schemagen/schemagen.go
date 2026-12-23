@@ -95,11 +95,17 @@ func Generate(cfg Config) Schema {
 			continue
 		}
 		rootProps[name] = typeToSchema(f.Type, defs, cfg.Renames)
+		if hasTagOption(f, "schema", "deprecated") {
+			rootProps[name].(Schema)["deprecated"] = true
+		}
 	}
 
 	// Add extra root properties (e.g. virtualTools).
 	for k, v := range cfg.ExtraRootProps {
 		rootProps[k] = v
+	}
+	if _, hasNamespaceSeparator := rootProps["namespace_separator"]; hasNamespaceSeparator {
+		rootProps["namespace_separator"] = namespaceSeparatorSchema(true)
 	}
 
 	return Schema{
@@ -168,7 +174,14 @@ func structToDef(t reflect.Type, defs Schema, renames map[string]string) Schema 
 		if propName == "" || propName == "-" {
 			continue
 		}
-		props[propName] = typeToSchema(f.Type, defs, renames)
+		property := typeToSchema(f.Type, defs, renames)
+		if propName == "namespace_separator" {
+			property = namespaceSeparatorSchema(t.Name() != "RoutingConfig")
+		}
+		if hasTagOption(f, "schema", "deprecated") {
+			property["deprecated"] = true
+		}
+		props[propName] = property
 
 		if hasTagOption(f, "schema", "required") {
 			required = append(required, propName)
@@ -186,6 +199,16 @@ func structToDef(t reflect.Type, defs Schema, renames map[string]string) Schema 
 
 	defs[name] = schema
 	return ref("#/$defs/" + name)
+}
+
+func namespaceSeparatorSchema(legacy bool) Schema {
+	schema := Schema{"type": "string", "enum": []string{"__", "_"}}
+	if legacy {
+		schema["deprecated"] = true
+	} else {
+		schema["default"] = string(pipeline.DefaultNamespaceSeparator)
+	}
+	return schema
 }
 
 func typeToSchema(t reflect.Type, defs Schema, renames map[string]string) Schema {
@@ -290,10 +313,30 @@ func buildKindSpec(specType reflect.Type, sk pipeline.StepKindDef, defs Schema, 
 	if len(sk.Required) > 0 {
 		schema["required"] = strSliceToIface(sk.Required)
 	}
-	if sk.Name == "command" {
+	switch sk.Name {
+	case "command":
+		addRelayHopConstraints(schema, props)
 		addCommandConstraints(schema, defs, renames)
+	case "proxy":
+		props["upstream"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern}
+		addRelayHopConstraints(schema, props)
+		props["relay"] = props["transport"]
+		delete(schema, "dependentRequired")
+		schema["not"] = Schema{"required": []string{"relay", "transport"}}
+		schema["if"] = Schema{"required": []string{"via"}}
+		schema["then"] = Schema{"anyOf": []Schema{{"required": []string{"relay"}}, {"required": []string{"transport"}}}}
+		props["tool"] = Schema{"type": "string", "pattern": pipeline.ProxyToolNamePattern}
+		props["timeout"] = Schema{"type": "string", "minLength": 1, "default": pipeline.ProxyDefaultTimeout}
+		props["max_response_bytes"] = Schema{"type": "integer", "minimum": 1, "default": pipeline.ProxyDefaultMaxResponseBytes}
 	}
 	return schema
+}
+
+func addRelayHopConstraints(schema, props Schema) {
+	name := Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern}
+	props["transport"] = name
+	props["via"] = Schema{"type": "array", "items": name, "maxItems": pipeline.MaxRelayHops, "uniqueItems": true}
+	schema["dependentRequired"] = Schema{"via": []string{"transport"}}
 }
 
 func addCommandConstraints(schema, defs Schema, renames map[string]string) {
@@ -331,13 +374,19 @@ func addCommandConstraints(schema, defs Schema, renames map[string]string) {
 		{"required": []string{"filename"}}, {"required": []string{"stream"}},
 	}}}
 	schema["not"] = Schema{"required": []string{"output_mode", "output"}}
-	schema["if"] = Schema{"not": Schema{
-		"required":   []string{"mode"},
-		"properties": Schema{"mode": Schema{"const": "jsonrpc2"}},
-	}}
+	schema["if"] = Schema{"not": Schema{"anyOf": []Schema{
+		{"required": []string{"target"}},
+		{"required": []string{"mode"}, "properties": Schema{"mode": Schema{"const": "jsonrpc2"}}},
+	}}}
+	schema["dependentRequired"] = Schema{}
+	schema["allOf"] = []Schema{
+		{"if": Schema{"required": []string{"via"}}, "then": Schema{"anyOf": []Schema{{"required": []string{"transport"}}, {"required": []string{"target"}}}}},
+		{"if": Schema{"required": []string{"target"}}, "then": Schema{"not": Schema{"anyOf": []Schema{{"required": []string{"upstream"}}, {"required": []string{"transport"}}}}}},
+	}
 	schema["then"] = Schema{
 		"not": Schema{"anyOf": []Schema{
 			{"required": []string{"upstream"}},
+			{"required": []string{"transport"}},
 			{"required": []string{"output_mode"}, "properties": Schema{"output_mode": Schema{"const": "file"}}},
 		}},
 		"properties": Schema{"output": Schema{
