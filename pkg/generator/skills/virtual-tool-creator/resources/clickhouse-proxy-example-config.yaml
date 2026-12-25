@@ -27,23 +27,27 @@ native_tools:
     register_all_tools_by_default: false
 
 virtual_tools:
-  - name: clickhouse_etl_job_runs_recent
-    description: Read recent ETL job runs from the configured ClickHouse table.
-    annotations: {readOnlyHint: true}
+  - name: clickhouse_select_columns
+    description: List the columns, types, precision and defaults of a ClickHouse table in column order.
+    annotations: &read_only {readOnlyHint: true}
     input_schema:
       type: object
+      required: &clickhouse_required [database, table_name]
+      properties: &clickhouse_table
+        database: {type: string, enum: [&platdev_database etl_dev, etl_uat]}
+        table_name: {type: string, maxLength: 63, pattern: '^[A-Za-z_][A-Za-z0-9_]*$'}
       additionalProperties: false
-      properties:
-        limit: {type: integer, minimum: 1, maximum: 200, default: 10}
     pipeline:
       - id: sql
         kind: jq
         spec:
-          vars: {limit: $input.limit}
+          from: $input
           expr: >-
-            "SELECT job_name, status, started_at FROM etl_dev.job_runs
-            ORDER BY started_at DESC LIMIT \($limit)"
-      - id: rows
+            "SELECT name AS column_name, type AS data_type, character_octet_length, numeric_precision,
+            numeric_scale, default_kind, default_expression FROM system.columns
+            WHERE database = '\(.database)' AND table = '\(.table_name)' ORDER BY position"
+      - &query_rows
+        id: rows
         kind: proxy
         spec:
           relay: mcp-relay-proxy
@@ -51,8 +55,69 @@ virtual_tools:
           tool: run_query
           vars: {query: $sql}
           timeout: 20s
-      - id: done
+      - &return_rows
+        id: done
         kind: return
         spec:
           from: $rows
           expr: '.structuredContent // [.content[] | select(.type == "text") | .text]'
+
+  - name: clickhouse_select_group
+    description: Count rows by trace_id, version_id and business_date, ordered by descending version_id.
+    annotations: *read_only
+    input_schema:
+      type: object
+      required: *clickhouse_required
+      properties: &clickhouse_limited
+        <<: *clickhouse_table
+        limit: {type: integer, minimum: 1, maximum: 200, default: 10}
+      additionalProperties: false
+    pipeline: &group_pipeline
+      - id: sql
+        kind: jq
+        spec:
+          from: $input
+          expr: >-
+            "SELECT trace_id, version_id, business_date, count() AS row_count
+            FROM `\(.database)`.`\(.table_name)` GROUP BY trace_id, version_id, business_date
+            ORDER BY version_id DESC LIMIT \(.limit)"
+      - *query_rows
+      - *return_rows
+
+  - name: clickhouse_select_group_platdev
+    description: Count rows by trace_id, version_id and business_date in the configured platdev database.
+    annotations: *read_only
+    input_schema:
+      type: object
+      required: &platdev_required [table_name]
+      properties: &platdev_limited
+        <<: *clickhouse_limited
+        database: {type: string, enum: [*platdev_database], default: *platdev_database}
+      additionalProperties: false
+    pipeline: *group_pipeline
+
+  - name: clickhouse_select_top_platdev
+    description: Read up to limit rows from selected columns in the configured platdev database, in unspecified order.
+    annotations: *read_only
+    input_schema:
+      type: object
+      required: *platdev_required
+      properties:
+        <<: *platdev_limited
+        columns:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {type: string, enum: [trace_id, version_id, business_date, job_name, status, started_at]}
+          default: [trace_id, version_id, business_date]
+      additionalProperties: false
+    pipeline:
+      - id: sql
+        kind: jq
+        spec:
+          from: $input
+          expr: >-
+            (.columns | map("`\(.)`") | join(", ")) as $columns
+            | "SELECT \($columns) FROM `\(.database)`.`\(.table_name)` LIMIT \(.limit)"
+      - *query_rows
+      - *return_rows
