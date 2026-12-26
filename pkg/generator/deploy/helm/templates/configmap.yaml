@@ -1,16 +1,30 @@
 {{- if hasKey .Values "config" -}}
 {{- fail "use mcp_config for runtime configuration" -}}
 {{- end -}}
-{{- range $name, $backend := .Values.mcp_config.upstream -}}
+{{- $runtime := deepCopy .Values.mcp_config -}}
+{{- $settings := default (dict) $runtime.settings -}}
+{{- $_ := set $settings "namespace_separator" (coalesce $settings.namespace_separator $runtime.namespace_separator "__") -}}
+{{- $_ := set $runtime "settings" $settings -}}
+{{- $_ := unset $runtime "namespace_separator" -}}
+{{- $backends := default (dict) $runtime.upstream -}}
+{{- range $name, $backend := $runtime.backends -}}
+{{- $_ := set $backends $name $backend -}}
+{{- end -}}
+{{- $_ := set $runtime "backends" $backends -}}
+{{- $_ := unset $runtime "upstream" -}}
+{{- range $name, $backend := $backends -}}
+{{- if not $backend.kind -}}
+{{- $_ := set $backend "kind" "upstream" -}}
+{{- end -}}
 {{- if or (has $name (list "oidc" "static")) (hasKey $backend "oidc") (hasKey $backend "static") -}}
-{{- fail "configure credentials under mcp_config.upstream.<backend>.auth" -}}
+{{- fail "configure credentials under mcp_config.backends.<backend>.auth" -}}
 {{- end -}}
 {{- $auth := default dict $backend.auth -}}
 {{- $oidc := default dict $auth.oidc -}}
 {{- $static := default dict $auth.static -}}
 {{- $method := default "client_secret_basic" $oidc.auth_method -}}
 {{- if not (or (has $method (list "client_secret_basic" "private_key_jwt")) (regexMatch `^\$\{[A-Z0-9_]+(:-[^}]*)?\}$` $method)) -}}
-{{- fail (printf "mcp_config.upstream.%s.auth.oidc.auth_method must be client_secret_basic or private_key_jwt" $name) -}}
+{{- fail (printf "mcp_config.backends.%s.auth.oidc.auth_method must be client_secret_basic or private_key_jwt" $name) -}}
 {{- end -}}
 {{- range $key, $value := dict "client_private_key" $oidc.client_private_key "client_secret" $oidc.client_secret "web_token" $static.web_token "cookie_token" $static.cookie_token -}}
 {{- if and $value (not (regexMatch `^\$\{[A-Z0-9_]+\}$` $value)) -}}
@@ -26,4 +40,4 @@ metadata:
     {{- include "__MCP_SERVER_NAME__.labels" . | nindent 4 }}
 data:
   config.yaml: |
-    {{- toYaml .Values.mcp_config | nindent 4 }}
+    {{- toYaml $runtime | nindent 4 }}

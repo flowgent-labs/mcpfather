@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"{{.ModuleName}}/pkg/mcpconfig"
@@ -33,6 +34,120 @@ func TestSetGetConfig(t *testing.T) {
 			t.Error("GetConfig should return nil after SetConfig(nil)")
 		}
 	})
+}
+
+func TestNamedBackendCompatibility(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	data := `
+upstream:
+  legacy:
+    endpoint: https://legacy.example/mcp
+    auth: {header: X-Legacy-Key, env: LEGACY_FIXTURE_KEY}
+  shared:
+    endpoint: https://old.example/mcp
+backends:
+  shared:
+    url: https://new.example/mcp
+    auth_header: X-New-Key
+    auth_env: NEW_FIXTURE_KEY
+  relay-vm:
+    kind: relay
+    endpoint: http://127.0.0.1:8080/
+  command-exec:
+    kind: command
+    transport: relay-vm
+`
+	if err := os.WriteFile(cfgPath, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGACY_FIXTURE_KEY", "legacy-fixture")
+	t.Setenv("NEW_FIXTURE_KEY", "canonical-fixture")
+	cfg, err := LoadConfigFiles("test", cfgPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetConfig(cfg)
+	t.Cleanup(func() { SetConfig(nil) })
+	for _, tt := range []struct{ name, endpoint, header, credential string }{
+		{"legacy", "https://legacy.example/mcp", "X-Legacy-Key", "legacy-fixture"},
+		{"shared", "https://new.example/mcp", "X-New-Key", "canonical-fixture"},
+	} {
+		token, err := GetUpstreamToken(t.Context(), tt.name)
+		header, value := backendCredential(tt.name, token)
+		if err != nil || cfg.Backends[tt.name].Kind != "upstream" ||
+			GetNamedUpstreamEndpoint(tt.name) != tt.endpoint || header != tt.header || value != tt.credential {
+			t.Errorf("unexpected endpoint or credential mapping for %q (%v)", tt.name, err)
+		}
+	}
+}
+
+func TestBackendTransportValidation(t *testing.T) {
+	const relay = "backends:\n  relay-bridge:\n    kind: relay\n    endpoint: https://relay.example/mcp\n"
+	tests := []struct{ name, backend, want string }{
+		{"remote command", "kind: command\n    transport: relay-bridge", ""},
+		{"local upstream", "kind: upstream\n    endpoint: https://api.example/mcp\n    transport: local", ""},
+		{"missing upstream endpoint", "kind: upstream\n    transport: relay-bridge", "endpoint must be"},
+		{"implicit upstream relay", "kind: upstream\n    endpoint: relay-bridge", "endpoint must be"},
+		{"missing transport", "kind: command", "command requires transport"},
+		{"implicit command relay", "kind: command\n    endpoint: relay-bridge", "command requires transport"},
+		{"missing relay", "kind: command\n    transport: unknown", "must reference a kind: relay"},
+		{"relay with transport", "kind: relay\n    transport: local\n    endpoint: https://hop.example/mcp", "cannot define transport"},
+		{"relay with permissions", "kind: relay\n    endpoint: https://hop.example/mcp\n    permissions: {allow: []}", "execution boundaries require kind command"},
+		{"local TLS", "kind: command\n    transport: local\n    tls: {verify: true}", "local command cannot define auth or TLS"},
+		{"local auth", "kind: command\n    transport: local\n    auth: {}", "local command cannot define auth or TLS"},
+		{"RPC target credentials", "kind: upstream\n    transport: relay-bridge\n    endpoint: https://target.example/mcp\n    auth: {static: {web_token_env: TARGET_TOKEN}}", "RPC relay target TLS and credentials"},
+		{"RPC target TLS", "kind: upstream\n    transport: relay-bridge\n    endpoint: https://target.example/mcp\n    tls: {ca_cert: /target-ca.pem}", "RPC relay target TLS and credentials"},
+		{"RPC command credentials", "kind: command\n    transport: relay-bridge\n    auth: {oidc: {enabled: true}}", "RPC relay target TLS and credentials"},
+		{"RPC target placeholders", "kind: upstream\n    transport: relay-bridge\n    endpoint: https://target.example/mcp\n    tls: {verify: true, ca_cert: \"\"}\n    auth: {oidc: {enabled: false, client_secret_env: null}}", ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(relay+"  target:\n    "+test.backend+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfigFiles("test", path, "")
+			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+				t.Fatalf("expected error containing %q, got %v", test.want, err)
+			}
+		})
+	}
+}
+
+func TestNamespaceSeparatorSettings(t *testing.T) {
+	for _, tt := range []struct {
+		name, config, want string
+		env map[string]string
+	}{
+		{name: "default", config: "server: {}", want: "__"},
+		{name: "legacy YAML", config: "namespace_separator: \"_\"", want: "_"},
+		{name: "settings wins", config: "settings: {namespace_separator: \"__\"}\nnamespace_separator: \"_\"", want: "__"},
+		{name: "routing wins", config: "routing: {namespace_separator: \"_\"}\nsettings: {namespace_separator: \"__\"}", want: "_"},
+		{name: "legacy env", config: "settings: {namespace_separator: \"__\"}", want: "_",
+			env: map[string]string{"MCP__NAMESPACE_SEPARATOR": "_"}},
+		{name: "settings env wins", config: "settings: {namespace_separator: \"__\"}", want: "_",
+			env: map[string]string{"MCP__NAMESPACE_SEPARATOR": "__", "MCP__SETTINGS__NAMESPACE_SEPARATOR": "_"}},
+		{name: "routing env wins", config: "routing: {namespace_separator: \"__\"}", want: "_",
+			env: map[string]string{"MCP__SETTINGS__NAMESPACE_SEPARATOR": "__", "MCP__ROUTING__NAMESPACE_SEPARATOR": "_"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tt.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfigFiles("test", path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Routing.NamespaceSeparator != tt.want || cfg.Settings.NamespaceSeparator != "" || cfg.NamespaceSeparator != "" {
+				t.Fatalf("routing.namespace_separator = %q, settings alias = %q, root alias = %q, want %q",
+					cfg.Routing.NamespaceSeparator, cfg.Settings.NamespaceSeparator, cfg.NamespaceSeparator, tt.want)
+			}
+		})
+	}
 }
 
 func TestGetUpstreamEndpoint(t *testing.T) {

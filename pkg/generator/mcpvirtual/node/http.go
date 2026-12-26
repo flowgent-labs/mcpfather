@@ -8,7 +8,7 @@ import (
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
 )
 
-// HTTPNode executes an http step — calling an external HTTP API on a named upstream.
+// HTTPNode executes an http step against a named backend.
 func HTTPNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.StepContext, client pipeline.HTTPClient) (interface{}, error) {
 	spec := step.Spec
 
@@ -32,12 +32,13 @@ func HTTPNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.Step
 		return nil, fmt.Errorf("http body: %w", err)
 	}
 
-	resp, err := client.Call(ctx, spec.Upstream, spec.Pool, spec.Retry, spec.Method, resolvedPath, resolvedQuery, resolvedHeaders, resolvedBody)
+	backend := spec.BackendName()
+	resp, err := client.Call(ctx, backend, spec.Pool, spec.Retry, spec.Method, resolvedPath, resolvedQuery, resolvedHeaders, resolvedBody)
 	if err != nil {
-		return nil, fmt.Errorf("http %s %q on upstream %q failed: %w", spec.Method, spec.Path, spec.Upstream, err)
+		return nil, fmt.Errorf("http %s %q on backend %q failed: %w", spec.Method, spec.Path, backend, err)
 	}
 	if resp == nil {
-		return nil, fmt.Errorf("http %s %q on upstream %q returned an empty response", spec.Method, spec.Path, spec.Upstream)
+		return nil, fmt.Errorf("http %s %q on backend %q returned an empty response", spec.Method, spec.Path, backend)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

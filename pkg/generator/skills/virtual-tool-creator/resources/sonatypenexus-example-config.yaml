@@ -7,7 +7,7 @@
 # Architecture:
 #   Nexus Repository API  — ListSearch (native MCP tool, "call" step)
 #   Sonatype IQ Firewall   — POST /api/v2/firewall/components/{rmId}/{repoId}/evaluate
-#                            via "http" step (upstream: sonatypeiq)
+#                            via "http" step (backend: sonatypeiq)
 #   Nexus ≠ IQ: Nexus API has no firewall/quarantine fields. That data lives
 #   only in IQ, so a cross-service pipeline is required.
 #
@@ -107,29 +107,39 @@ mgmt:
       task: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
     labels: {}
 
+settings:
+  namespace_separator: "__"
+
 # ---- Upstream (outbound) ----
-upstream:
+backends:
   default:
+    kind: upstream
     endpoint: ""               # Nexus Repository API base URL (e.g. https://nexus.example.com)
     enable_mcp_session_forward: true
+    # Authenticates this upstream API directly.
     auth:
       oidc:
         enabled: false
         discovery_url: ""
         client_id: ""
         client_secret: ""
+        # client_secret_env: UPSTREAM_OIDC_SECRET
         scopes: "openid"
       static:
+        # web_token_env: UPSTREAM_WEB_TOKEN
         web_token: ""
         web_token_file: ""
         cookie_token: ""
         cookie_token_file: ""
 
   sonatypeiq:
+    kind: upstream
     endpoint: ""               # IQ Server REST API base URL (e.g. https://iq.example.com)
     enable_mcp_session_forward: false
+    # Authenticates this upstream API directly.
     auth:
       static:
+        # web_token_env: UPSTREAM_WEB_TOKEN
         web_token: ""          # IQ REST API user token (Base64 user:pass or API key)
         web_token_file: ""
       oidc:
@@ -349,7 +359,7 @@ virtual_tools:
       - id: iqEval
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: $iqPath
           parse: json
@@ -516,7 +526,7 @@ virtual_tools:
       - id: search2
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $searchPage2Path
           parse: json
@@ -536,7 +546,7 @@ virtual_tools:
       - id: search3
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $searchPage3Path
           parse: json
@@ -556,7 +566,7 @@ virtual_tools:
       - id: search4
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $searchPage4Path
           parse: json
@@ -627,7 +637,7 @@ virtual_tools:
             - id: asset
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: POST
                 path: /service/extdirect
                 parse: json

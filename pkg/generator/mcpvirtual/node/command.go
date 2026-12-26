@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,10 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 		return nil, err
 	}
 
+	if err := spec.Authorize(args); err != nil {
+		return nil, newCommandError("permission_denied", -1, "", "", err)
+	}
+
 	var path, localName string
 	if spec.Output.Mode == "file" {
 		if spec.Output.Path != "" {
@@ -86,7 +91,7 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if spec.Mode == "jsonrpc2" {
+	if spec.RelayName() != "" {
 		return runCommandRPC(ctx, transport, spec, args, stdin, id, path, localName)
 	}
 	return runCommandDirect(ctx, spec, args, data, localName)
@@ -104,6 +109,22 @@ func decodeCommandStdin(encoded string) ([]byte, error) {
 }
 
 func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []string, stdin []byte, path string) (any, error) {
+	var store pipeline.CommandArtifactStore
+	if spec.DirectTFS && spec.Output.Mode == "file" && spec.Output.Workdir == "" {
+		store = pipeline.CommandArtifactStoreFromContext(ctx)
+		if store == nil {
+			return nil, newCommandError("output", -1, "", "", errors.New("file output requires server.tfs.enabled"))
+		}
+		dir, err := os.MkdirTemp("", "mcpfather-command-*")
+		if err != nil {
+			return nil, newCommandError("output", -1, "", "", err)
+		}
+		defer os.RemoveAll(dir)
+		spec.Output.Workdir = dir
+		if path == "" {
+			path = "output.log"
+		}
+	}
 	cmd := exec.CommandContext(ctx, spec.Command, args...)
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -158,6 +179,16 @@ func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []str
 		if err := dest.file.Close(); err != nil {
 			return nil, newCommandError("output", exitCode, "", stderr.String(), err)
 		}
+		if store != nil {
+			if exitCode != 0 || output.truncated {
+				return nil, newCommandError("output", exitCode, "", stderr.String(), errors.New("command failed or exceeded its output limit"))
+			}
+			location, size, err := copyCommandArtifactToTFS(ctx, dest.path, filepath.Base(path), spec.Output.MaxBytes, store)
+			if err != nil {
+				return nil, newCommandError("output", exitCode, "", stderr.String(), err)
+			}
+			return commandArtifactResult(exitCode, "url", location, output.lineCount(), size, false, nil), nil
+		}
 		dest.keep = true
 		return commandArtifactResult(exitCode, "local_path", dest.path, output.lineCount(), output.size, output.truncated, nil), nil
 	}
@@ -166,7 +197,7 @@ func runCommandDirect(ctx context.Context, spec pipeline.CommandSpec, args []str
 
 func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spec pipeline.CommandSpec, args []string, stdin, id, relayPath, localName string) (any, error) {
 	if transport == nil {
-		return nil, newCommandError("transport", -1, "", "", errors.New("set spec.upstream or register a command transport"))
+		return nil, newCommandError("transport", -1, "", "", errors.New("no command transport for the configured relay"))
 	}
 	var store pipeline.CommandArtifactStore
 	fileOperation := "move"
@@ -185,8 +216,16 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 		params.Output.Path, params.Output.MaxBytes = relayPath, spec.Output.MaxBytes
 		params.Output.Stream = spec.Output.Stream
 	}
+	namespace, hops := spec.RouteNamespace, spec.Via
+	if namespace == "" {
+		namespace = pipeline.DefaultCommandBackend
+		if spec.Transport != "" && spec.Upstream != "" && spec.Upstream != pipeline.CommandLocalRoute {
+			hops = append(slices.Clone(hops), spec.Upstream)
+		}
+	}
+	name := pipeline.NamespaceSeparatorFromContext(ctx).Route(hops, namespace, pipeline.VirtualToolName(ctx, spec.Command))
 	resp, err := transport.Send(ctx, pipeline.CommandRequest{
-		JSONRPC: "2.0", ID: id, Method: pipeline.CommandMethod, Params: params,
+		JSONRPC: "2.0", ID: id, Method: pipeline.CommandMethod, Name: name, Params: params,
 	})
 	if ctx.Err() != nil {
 		return nil, newCommandError("transport", -1, "", "", ctx.Err())

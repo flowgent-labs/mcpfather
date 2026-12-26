@@ -74,12 +74,17 @@ mgmt:
       task: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
     labels: {}                 # static labels added to every metric
 
+settings:
+  namespace_separator: "__"
+
 # ---- Backend (outbound upstream) ----
-upstream:
+backends:
   default:
+    kind: upstream
     endpoint: ""               # primary upstream API base URL (e.g. https://api.example.com)
     # When true, the MCP session ID is forwarded as X-MCP-Session-ID header.
     enable_mcp_session_forward: true
+    # Authenticates this upstream API directly.
     auth:
       # OIDC client credentials flow (machine-to-machine)
       oidc:
@@ -87,10 +92,12 @@ upstream:
         discovery_url: ""     # full OIDC discovery URL
         client_id: ""
         client_secret: ""
+        # client_secret_env: UPSTREAM_OIDC_SECRET
         scopes: "openid"       # space-separated scope list
 
       # Static credentials for legacy / simple APIs
       static:
+        # web_token_env: UPSTREAM_WEB_TOKEN
         web_token: ""       # static Bearer token
         web_token_file: ""   # path to file containing bearer token (K8s secrets)
         cookie_token: ""        # static cookie (e.g. JSESSIONID for legacy systems)
@@ -98,6 +105,7 @@ upstream:
 
   # Additional named backends referenced by http pipeline steps.
   # sonatypeiq:
+  #   kind: upstream
   #   endpoint: https://iq.example.com
   #   enable_mcp_session_forward: true
   #   auth:
@@ -184,7 +192,7 @@ virtual_tools:
       - id: policy
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $policyPath
           pool: large
@@ -208,7 +216,7 @@ virtual_tools:
       - id: reportHistory
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $history
           pool: large
@@ -314,7 +322,7 @@ virtual_tools:
             - id: applicableWaiver
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $applicableWaiverPath
                 pool: large
@@ -385,7 +393,7 @@ virtual_tools:
             - id: securityPage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $securityPagePath
                 pool: large
@@ -491,7 +499,7 @@ virtual_tools:
             - id: remediation
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: POST
                 path: $remediationPath
                 pool: large
@@ -683,7 +691,7 @@ virtual_tools:
       - id: applications
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/v2/applications
           query:
@@ -725,7 +733,7 @@ virtual_tools:
       - id: csrfBootstrap
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /assets/index.html
       - id: csrfToken
@@ -753,7 +761,7 @@ virtual_tools:
       - id: trigger
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: POST
           path: $reevaluatePath
           headers:
@@ -828,7 +836,7 @@ virtual_tools:
       - id: applications
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/v2/applications
           query:
@@ -971,7 +979,7 @@ virtual_tools:
             - id: applicableWaiver
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $applicableWaiverPath
                 parse: json
@@ -1229,14 +1237,14 @@ virtual_tools:
             - id: verifyWaiver
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $verifyWaiverPath
                 parse: json
             - id: verifyWaiverAgain
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $verifyWaiverPath
                 parse: json
@@ -1422,7 +1430,7 @@ virtual_tools:
             - id: applicableWaiver
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $applicableWaiverPath
                 parse: json
@@ -1687,14 +1695,14 @@ virtual_tools:
             - id: verifyWaiver
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $verifyWaiverPath
                 parse: json
             - id: verifyWaiverAgain
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $verifyWaiverPath
                 parse: json
@@ -1823,7 +1831,7 @@ virtual_tools:
       - id: csrfBootstrap
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /assets/index.html
       - id: csrfToken
@@ -1889,7 +1897,7 @@ virtual_tools:
             - id: securityPage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: $securityPagePath
                 query:
@@ -1965,7 +1973,7 @@ virtual_tools:
             - id: acknowledge
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: PUT
                 path: $acknowledgePath
                 headers:

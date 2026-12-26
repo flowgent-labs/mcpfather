@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/flowgent-labs/mcpfather/pkg/dslschema"
+	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpconfig"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/config"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/engine"
 	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/pipeline"
@@ -3907,7 +3908,7 @@ virtual_tools:
       - id: bootstrap
         kind: http
         spec:
-          upstream: iq
+          backend: iq
           pool: iq-pool
           retry: iq-read
           method: GET
@@ -3918,6 +3919,7 @@ virtual_tools:
           from: $bootstrap.headers.Set-Cookie
 `
 	validateDSLConfig(t, configYAML, true)
+	validateDSLConfig(t, strings.Replace(configYAML, "backend: iq", "upstream: iq", 1), false)
 
 	schema := dslschema.Generate()
 	defs, ok := schema["$defs"].(schemagen.Schema)
@@ -4024,26 +4026,79 @@ func TestDSLSchema_SchemaFileIsCurrent(t *testing.T) {
 	}
 }
 
-// TestDSLSchema_ShippedVirtualToolConfigs verifies every maintained example
-// config stays valid as the HTTP response contract evolves.
+// TestDSLSchema_ShippedVirtualToolConfigs verifies the schema and current
+// configuration structure of every maintained example.
 func TestDSLSchema_ShippedVirtualToolConfigs(t *testing.T) {
 	resourceDir := filepath.Join(repoRoot(t), "pkg", "generator", "skills", "virtual-tool-creator", "resources")
-	for _, name := range []string{
-		"gcp-pg-query-example-config.yaml",
-		"gcp-bq-query-example-config.yaml",
-		"gcp-storage-example-config.yaml",
-		"k8s-flink-diagnosis-example-config.yaml",
-		"k8s-basic-diagnosis-example-config.yaml",
-		"sonarqube-example-config.yaml",
-		"sonatypeiq-example-config.yaml",
-		"sonatypenexus-example-config.yaml",
-	} {
-		t.Run(name, func(t *testing.T) {
-			config, err := os.ReadFile(filepath.Join(resourceDir, name))
+	paths, err := filepath.Glob(filepath.Join(resourceDir, "*-example-config.yaml"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("find example configs: %v", err)
+	}
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read example config: %v", err)
 			}
-			validateDSLConfig(t, string(config), true)
+			validateDSLConfig(t, string(data), true)
+			var doc yaml.Node
+			if err := yaml.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+				t.Fatal("expected a configuration mapping")
+			}
+			fields := doc.Content[0].Content
+			for i := 0; i < len(fields); i += 2 {
+				if fields[i].Value == "backends" && (i < 2 || fields[i-2].Value != "settings") {
+					t.Error("settings must appear immediately before backends")
+				}
+			}
+			var cfg mcpconfig.Config
+			if err := doc.Decode(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Settings.NamespaceSeparator != "__" || cfg.NamespaceSeparator != "" ||
+				cfg.Upstream != nil || len(cfg.Backends) == 0 {
+				t.Fatal("example must declare settings.namespace_separator and canonical backends")
+			}
+			for name, backend := range cfg.Backends {
+				switch backend.Kind {
+				case "upstream", "relay", "command":
+				default:
+					t.Errorf("backend %q must declare its kind", name)
+				}
+			}
+			tools, err := config.LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var checkSteps func([]pipeline.StepConfig)
+			checkSteps = func(steps []pipeline.StepConfig) {
+				for _, step := range steps {
+					switch step.Kind {
+					case "command":
+						spec := step.Spec.Command
+						if spec.Backend == "" || spec.Upstream != "" || spec.Transport != "" {
+							t.Errorf("command step %q must use backend", step.ID)
+						}
+					case "proxy":
+						spec := step.Spec
+						if spec.Backend == "" || spec.Upstream != "" || spec.Relay != "" || spec.Transport != "" || len(spec.Via) != 0 {
+							t.Errorf("proxy step %q must select its route with backend", step.ID)
+						}
+					case "http":
+						if step.Spec.Backend == "" || step.Spec.Upstream != "" {
+							t.Errorf("http step %q must use backend", step.ID)
+						}
+					case "foreach":
+						checkSteps(step.Spec.Pipeline)
+					}
+				}
+			}
+			for _, tool := range tools.VirtualTools {
+				checkSteps(tool.Pipeline)
+			}
 		})
 	}
 }
@@ -4690,7 +4745,7 @@ virtual_tools:
       - id: iqEval
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: $iqPath
           parse: json
@@ -4931,7 +4986,7 @@ virtual_tools:
       - id: call_http
         kind: http
         spec:
-          upstream: testbackend
+          backend: testbackend
           method: POST
           path: /api/echo
           parse: json
@@ -5028,13 +5083,13 @@ virtual_tools:
       - id: csrfBootstrap
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /assets/index.html
       - id: acknowledge
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: POST
           path: /api/acknowledge
           parse: json
@@ -5114,7 +5169,7 @@ virtual_tools:
             - id: fetch
               kind: http
               spec:
-                upstream: default
+                backend: default
                 pool: iq-bounded
                 method: GET
                 path: /api/recommendation
@@ -5222,7 +5277,7 @@ virtual_tools:
       - id: fetch
         kind: http
         spec:
-          upstream: default
+          backend: default
           retry: reconnect
           method: GET
           path: /unstable
@@ -5289,7 +5344,7 @@ virtual_tools:
       - id: fetch
         kind: http
         spec:
-          upstream: default
+          backend: default
           pool: short
           method: GET
           path: /slow
@@ -5361,7 +5416,7 @@ virtual_tools:
       - id: call
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: /api/v2/firewall/components/nexus/maven-central/evaluate
           parse: json
@@ -5576,7 +5631,7 @@ virtual_tools:
       - id: iqEval
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: $iqPath
           parse: json

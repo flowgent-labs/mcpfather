@@ -62,6 +62,12 @@ func (e *Executor) ExecuteStep(ctx context.Context, step *pipeline.StepConfig, r
 			return nil, err
 		}
 		return node.CommandNode(ctx, step, rctx, transport)
+	case "proxy":
+		client, ok := e.httpClient.(pipeline.ProxyClient)
+		if !ok {
+			return nil, fmt.Errorf("proxy step requires an upstream MCP client")
+		}
+		return node.ProxyNode(ctx, step, rctx, client)
 	case "jq":
 		return node.JQNode(step, rctx)
 	case "foreach":

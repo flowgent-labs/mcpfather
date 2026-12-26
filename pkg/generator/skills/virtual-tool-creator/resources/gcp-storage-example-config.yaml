@@ -11,9 +11,26 @@ mgmt:
 logging:
   level: 0
 
-upstream:
-  mcp-relay-proxy:
+settings:
+  namespace_separator: "__"
+
+backends:
+  relay-bridge:
+    kind: relay
     endpoint: http://127.0.0.1:8080/
+    # Authenticates the Relay Bridge or CONNECT proxy itself.
+    # auth:
+    #   oidc:
+    #     enabled: false
+    #     discovery_url: ""
+    #     client_id: ""
+    #     client_secret_env: RELAY_BRIDGE_OIDC_SECRET
+    #   static:
+    #     web_token_env: RELAY_BRIDGE_TOKEN
+  command-exec:
+    kind: command
+    transport: relay-bridge
+    # JSON-RPC uses relay-bridge.auth. The host command uses its own cloud or cluster credentials.
 
 native_tools: {} # Set expose to select native tools.
 
@@ -23,23 +40,33 @@ virtual_tools:
     annotations: &read_only {readOnlyHint: true}
     input_schema: &gcs_object_input
       type: object
-      required: [uri]
+      required: [bucket, objectPath]
       properties:
-        uri:
+        bucket:
           type: string
-          description: Exact gs://bucket/object URI; wildcards, generation selectors, and bucket-only paths are not allowed.
-          maxLength: 1250
-          pattern: '^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/([^/\x00-\x1f*?\[\]#]+/)*[^/\x00-\x1f*?\[\]#]+$'
+          description: Bucket name, such as my-bucket.
+          pattern: '^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
+        objectPath:
+          type: string
+          description: Exact object path relative to the bucket, such as jobs/manifest.json.
+          maxLength: 1024
+          pattern: '^([^/\x00-\x1f*?\[\]#]+/)*[^/\x00-\x1f*?\[\]#]+$'
       additionalProperties: false
     pipeline:
-      - id: object
+      - &build_gcs_uri
+        id: uri
+        kind: jq
+        spec:
+          from: $input
+          expr: '"gs://" + .bucket + "/" + .objectPath'
+      - &gcs_cat
+        id: object
         kind: command
-        spec: &gcs_cat
+        spec:
           <<: &gcloud
-            mode: jsonrpc2
-            upstream: mcp-relay-proxy
+            backend: command-exec
             command: gcloud
-          args: [storage, cat, --range=0-65536, --, '{{.input.uri}}']
+          args: [storage, cat, --range=0-65536, --, '{{.uri}}']
       - &return_gcs_text
         id: done
         kind: return
@@ -56,12 +83,14 @@ virtual_tools:
     annotations: *read_only
     input_schema: *gcs_object_input
     pipeline:
-      - id: object
+      - *build_gcs_uri
+      - &gcs_download
+        id: object
         kind: command
-        spec: &gcs_download
+        spec:
           <<: *gcloud
           timeout: 5m
-          args: [storage, cp, --quiet, --verbosity=error, --, '{{.input.uri}}', '-']
+          args: [storage, cp, --quiet, --verbosity=error, --, '{{.uri}}', '-']
           output: {mode: file, stream: stdout}
       - &return_gcs_artifact
         id: done
@@ -73,27 +102,22 @@ virtual_tools:
     annotations: *read_only
     input_schema: &etl_object_input
       type: object
-      required: [object]
+      required: [objectPath]
       properties:
-        object:
+        bucket:
+          type: string
+          description: Approved platdev bucket name.
+          enum: [xxx-etl-dev]
+          default: xxx-etl-dev
+        objectPath:
           type: string
           description: Exact object path relative to the fixed bucket, such as jobs/deployed.json. Do not include a bucket URI or wildcards.
           maxLength: 1024
           pattern: '^([^/:\x00-\x1f*?\[\]#]+/)*[^/:\x00-\x1f*?\[\]#]+$'
       additionalProperties: false
     pipeline:
-      - &etl_platdev_uri
-        id: uri
-        kind: jq
-        spec:
-          from: $input
-          vars: {bucket: 'gs://xxx-etl-dev'}
-          expr: '$bucket + "/" + .object'
-      - id: object
-        kind: command
-        spec:
-          <<: *gcs_cat
-          args: [storage, cat, --range=0-65536, --, '{{.uri}}']
+      - *build_gcs_uri
+      - *gcs_cat
       - *return_gcs_text
 
   - name: gcp_gs_download_etl_platdev
@@ -101,10 +125,6 @@ virtual_tools:
     annotations: *read_only
     input_schema: *etl_object_input
     pipeline:
-      - *etl_platdev_uri
-      - id: object
-        kind: command
-        spec:
-          <<: *gcs_download
-          args: [storage, cp, --quiet, --verbosity=error, --, '{{.uri}}', '-']
+      - *build_gcs_uri
+      - *gcs_download
       - *return_gcs_artifact

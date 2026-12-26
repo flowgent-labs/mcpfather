@@ -1,8 +1,69 @@
 package pipeline
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/permission"
+	"gopkg.in/yaml.v3"
 )
+
+func TestLocalCommandPermissions(t *testing.T) {
+	policy, err := permission.Compile(permission.Config{
+		PrefixEnvs: []string{"KUBE_"},
+		Allow:      []string{"Bash(cat *)", "WebFetch(domain:github.com)"},
+		Deny:       []string{"Read(./.env)"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := CommandSpec{
+		Command: "cat", Shell: "bash", Backend: "command-local", WorkingDir: t.TempDir(),
+		Env: map[string]string{"KUBE_CONTEXT": "fixture"}, Permissions: &CommandPolicy{Rules: policy, RequireAllow: true},
+	}
+	if err := spec.Authorize([]string{"notes.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Authorize([]string{".env"}); err == nil {
+		t.Fatal("expected a denied file operand")
+	}
+	spec.Env["OTHER_CONTEXT"] = "fixture"
+	if err := spec.Authorize([]string{"notes.txt"}); err == nil {
+		t.Fatal("expected a denied environment variable")
+	}
+}
+
+func TestCommandBackendYAML(t *testing.T) {
+	for _, test := range []struct{ name, selector string }{
+		{"backend", "backend: command-exec\n"},
+		{"old target", "target: command-exec\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var spec CommandSpec
+			if err := yaml.Unmarshal([]byte("command: gcloud\n"+test.selector), &spec); err != nil {
+				t.Fatal(err)
+			}
+			if spec.Backend != "command-exec" {
+				t.Fatalf("backend = %q, want command-exec", spec.Backend)
+			}
+			data, err := yaml.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), "backend: command-exec") || strings.Contains(string(data), "target:") ||
+				strings.Contains(string(data), "mode:") {
+				t.Fatalf("command backend did not marshal with the canonical key:\n%s", data)
+			}
+		})
+	}
+
+	for _, field := range []string{"target: command-exec", "mode: jsonrpc2", "mode: null"} {
+		var spec CommandSpec
+		if err := yaml.Unmarshal([]byte("command: gcloud\nbackend: direct-exec\n"+field+"\n"), &spec); err == nil {
+			t.Errorf("accepted backend with legacy selector %q", field)
+		}
+	}
+}
 
 func TestValidate_ValidPipeline(t *testing.T) {
 	steps := []StepConfig{
@@ -61,6 +122,25 @@ func TestValidate_CallMissingArgs(t *testing.T) {
 	}
 }
 
+func TestValidate_ProxyRouteAndLimits(t *testing.T) {
+	invalidLimit := int64(0)
+	for _, spec := range []StepSpec{
+		{Backend: "$input.backend"},
+		{Backend: "clickhouse", Upstream: "clickhouse"},
+		{Backend: "clickhouse", Relay: "west"},
+		{Backend: "clickhouse", Via: []string{"west"}},
+		{Upstream: "$input.upstream", Tool: "run_query"},
+		{Upstream: "clickhouse", Transport: "$input.transport", Tool: "run_query"},
+		{Upstream: "clickhouse", Tool: "$input.tool"},
+		{Upstream: "clickhouse", Tool: "run_query", Timeout: "-1s"},
+		{Upstream: "clickhouse", Tool: "run_query", MaxResponseBytes: &invalidLimit},
+	} {
+		if err := Validate([]StepConfig{{ID: "query", Kind: "proxy", Spec: spec}}); err == nil {
+			t.Errorf("proxy accepted invalid route or limits: %+v", spec)
+		}
+	}
+}
+
 func TestValidate_JQMissingExpr(t *testing.T) {
 	steps := []StepConfig{
 		{ID: "step1", Kind: "jq", Spec: StepSpec{From: "$data"}},
@@ -110,18 +190,27 @@ func TestValidate_ForeachNoReturn(t *testing.T) {
 	}
 }
 
-func TestValidate_HTTPMissingUpstream(t *testing.T) {
+func TestValidate_HTTPMissingBackend(t *testing.T) {
 	steps := []StepConfig{
 		{ID: "step1", Kind: "http", Spec: StepSpec{Method: "GET", Path: "/api"}},
 	}
 	if err := Validate(steps); err == nil {
-		t.Fatal("expected error for http without upstream")
+		t.Fatal("expected error for http without backend")
+	}
+}
+
+func TestValidate_HTTPRejectsMixedBackendSelectors(t *testing.T) {
+	steps := []StepConfig{
+		{ID: "request", Kind: "http", Spec: StepSpec{Backend: "iq", Upstream: "legacy", Method: "GET", Path: "/api"}},
+	}
+	if err := Validate(steps); err == nil {
+		t.Fatal("accepted both the canonical and legacy backend selectors")
 	}
 }
 
 func TestValidate_HTTPMissingMethod(t *testing.T) {
 	steps := []StepConfig{
-		{ID: "step1", Kind: "http", Spec: StepSpec{Upstream: "iq", Path: "/api"}},
+		{ID: "step1", Kind: "http", Spec: StepSpec{Backend: "iq", Path: "/api"}},
 	}
 	if err := Validate(steps); err == nil {
 		t.Fatal("expected error for http without method")
@@ -130,7 +219,7 @@ func TestValidate_HTTPMissingMethod(t *testing.T) {
 
 func TestValidate_HTTPMissingPath(t *testing.T) {
 	steps := []StepConfig{
-		{ID: "step1", Kind: "http", Spec: StepSpec{Upstream: "iq", Method: "GET"}},
+		{ID: "step1", Kind: "http", Spec: StepSpec{Backend: "iq", Method: "GET"}},
 	}
 	if err := Validate(steps); err == nil {
 		t.Fatal("expected error for http without path")
@@ -139,7 +228,7 @@ func TestValidate_HTTPMissingPath(t *testing.T) {
 
 func TestValidate_HTTPValid(t *testing.T) {
 	steps := []StepConfig{
-		{ID: "fetch", Kind: "http", Spec: StepSpec{Upstream: "iq", Method: "GET", Path: "/api/v2/components"}},
+		{ID: "fetch", Kind: "http", Spec: StepSpec{Backend: "iq", Method: "GET", Path: "/api/v2/components"}},
 		{ID: "done", Kind: "return", Spec: StepSpec{From: "$fetch"}},
 	}
 	if err := Validate(steps); err != nil {
@@ -163,7 +252,7 @@ func TestValidateHTTPMiddleware_ForeachReference(t *testing.T) {
 	validator := &stubHTTPMiddlewareValidator{}
 	steps := []StepConfig{{ID: "items", Kind: "foreach", Spec: StepSpec{
 		In: "$input.items", As: "item", Pipeline: []StepConfig{
-			{ID: "fetch", Kind: "http", Spec: StepSpec{Upstream: "iq", Pool: "iq-pool", Retry: "iq-read", Method: "POST", Path: "/api"}},
+			{ID: "fetch", Kind: "http", Spec: StepSpec{Backend: "iq", Pool: "iq-pool", Retry: "iq-read", Method: "POST", Path: "/api"}},
 			{ID: "emit", Kind: "emit", Spec: StepSpec{From: "$fetch"}},
 		},
 	}}}

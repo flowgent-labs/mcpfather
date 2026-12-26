@@ -7,7 +7,7 @@
 | 更新日期 | 2026-12-20 |
 | 类型 | Architecture / Interface Specification |
 | 范围 | OpenAPI 生成、原生工具、虚拟工具、Relay 与 TFS |
-| 对照版本 | [English](MCPFather-Native-Virtual-Tools-Whitepaper.md) |
+| 对照版本 | [English](Virtual-Tools-Whitepaper.md) |
 
 目录：[Abstract](#abstract) · [Motivation](#motivation) · [Specification](#specification) · [Rationale](#rationale) · [Backwards Compatibility](#backwards-compatibility) · [Reference Implementation](#reference-implementation) · [Security Considerations](#security-considerations) · [Test Cases](#test-cases) · [References](#references)
 
@@ -46,7 +46,7 @@ MCPFather 根据业务服务的 OpenAPI 文档生成 Go MCP Server，将单个 A
 | 生成器 | 筛选操作，生成处理器、运行时辅助代码、部署文件和客户端脚本 |
 | 生成的 MCP Server | 注册工具、解析上游配置并执行流水线 |
 | Agent | 发现工具并传入参数 |
-| MCP Relay Proxy / Server | 通过共享队列传递 JSON-RPC，执行宿主机批准的命令 |
+| MCP Relay Bridge / Server | 通过共享队列传递 JSON-RPC，执行宿主机批准的命令 |
 | TFS | 暂存文件，提供有效期内可重复使用的下载地址 |
 
 ### 3. 总体拓扑与调用阶段
@@ -93,7 +93,7 @@ paths:
       operationId: getProject
 ```
 
-当 `upstream.default.endpoint` 配置 Jira 的源站地址时，`GetProject({"projectIdOrKey":"DEMO","expand":"description"})` 对应 `GET /rest/api/2/project/DEMO?expand=description`。上游凭据来自后端配置。生成阶段用 `--includes` 和 `--excludes` 筛选操作，运行阶段用 `native_tools.expose` 控制注册范围。
+当 `backends.default.endpoint` 配置 Jira 的源站地址时，`GetProject({"projectIdOrKey":"DEMO","expand":"description"})` 对应 `GET /rest/api/2/project/DEMO?expand=description`。上游凭据来自后端配置。生成阶段用 `--includes` 和 `--excludes` 筛选操作，运行阶段用 `native_tools.expose` 控制注册范围。
 
 ### 5. 虚拟工具定义与执行
 
@@ -114,7 +114,7 @@ paths:
 以下示例组合 Jira 原生工具、示例发布 API、jq 过滤和遍历。未找到已发布记录时，`require.nonEmpty` 使流水线报错。
 
 ```yaml
-upstream:
+backends:
   default: {endpoint: 'https://jira.example.test'}
   releases: {endpoint: 'https://releases.example.test'}
 virtual_tools:
@@ -129,7 +129,7 @@ virtual_tools:
         spec: {tool: GetProject, args: {projectIdOrKey: $input.key}, parse: json}
       - id: releases
         kind: http
-        spec: {upstream: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
+        spec: {backend: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
       - id: selected
         kind: jq
         spec: {from: $releases.body, expr: '[.items[] | select(.published)]'}
@@ -155,16 +155,15 @@ virtual_tools:
 
 ### 6. Command 场景与 Relay 契约
 
-command 适合调用运维方批准的 CLI，例如只读诊断和日志导出。`mode: direct` 在生成服务所在的主机启动程序。`mode: jsonrpc2` 把 `vtools/cmd/exec` POST 到 `spec.upstream` 选中的完整 endpoint。地址与凭据来自 `upstream.<name>`。
+`command` 适合调用运维方批准的 CLI，例如只读诊断和日志导出。`spec.backend` 选择本地执行后端或委托给 Relay 的命令后端。委托调用统一发送带命名空间的 MCP `tools/call`，后端地址选择文件 Bridge 或独立 Relay 监听器。步骤省略 `spec.mode`。
 
-以下步骤读取前序 `pod` 步骤选中的 Pod。可将后端配置为 `upstream.mcp-relay-proxy.endpoint: http://127.0.0.1:8080/`。
+以下步骤读取前序 `pod` 步骤选中的 Pod。命令后端使用 `transport: relay-bridge`，Bridge 地址配置在 `backends.relay-bridge.endpoint`。
 
 ```yaml
 id: logs
 kind: command
 spec:
-  mode: jsonrpc2
-  upstream: mcp-relay-proxy
+  backend: command-exec
   shell: bash
   command: kubectl
   args: [logs, 'pod/{{.pod}}', '--namespace=workloads', '--tail=50']
@@ -173,21 +172,24 @@ spec:
   output_mode: file
 ```
 
-MCPFather 先渲染 argv。命令 ID 独立于 Agent 发起的 MCP 请求 ID。配置的 `output_mode` 在 Relay 报文里仍对应 `params.output.mode`。
+MCPFather 先渲染 argv。命令 ID 独立于 Agent 发起的 MCP 请求 ID。配置的 `output_mode` 在 Relay 报文里仍对应 `params.arguments.output.mode`。
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": "cmd-example",
-  "method": "vtools/cmd/exec",
+  "method": "tools/call",
   "params": {
-    "shell": "bash",
-    "command": "kubectl",
-    "args": ["logs", "pod/example-api-0", "--namespace=workloads", "--tail=50"],
-    "env": {"KUBECONFIG": "$HOME/.kube/config.gke.myproject_automation", "KUBE_LOG_LEVEL": "1"},
-    "timeout": "30s",
-    "parse": "text",
-    "output": {"mode": "file"}
+    "name": "command-exec__pod_logs",
+    "arguments": {
+      "shell": "bash",
+      "command": "kubectl",
+      "args": ["logs", "pod/example-api-0", "--namespace=workloads", "--tail=50"],
+      "env": {"KUBECONFIG": "$HOME/.kube/config.gke.myproject_automation", "KUBE_LOG_LEVEL": "1"},
+      "timeout": "30s",
+      "parse": "text",
+      "output": {"mode": "file"}
+    }
   }
 }
 ```
@@ -199,14 +201,17 @@ Proxy 将请求入队。宿主机 Relay 校验程序和环境变量，执行命�
   "jsonrpc": "2.0",
   "id": "cmd-example",
   "result": {
-    "exit_code": 0,
-    "stderr": "",
-    "artifact": {
-      "host_path": "/host/project/.cache/command.log",
-      "vm_path": "/workspace/.cache/artifacts/command.log",
-      "line_count": 1,
-      "size_bytes": 12,
-      "truncated": false
+    "content": [],
+    "structuredContent": {
+      "exit_code": 0,
+      "stderr": "",
+      "artifact": {
+        "host_path": "/host/project/.cache/command.log",
+        "vm_path": "/workspace/.cache/artifacts/command.log",
+        "line_count": 1,
+        "size_bytes": 12,
+        "truncated": false
+      }
     }
   }
 }
@@ -239,7 +244,7 @@ HTTP 地址依据 `server.tfs.base_uri` 或入站 HTTP 请求生成。CLI 可得
 <a id="backwards-compatibility"></a>
 ## Backwards Compatibility（向后兼容）
 
-原生和虚拟工具继续共用 MCP 发现与调用接口。已有的嵌套 `output` 配置仍支持显式本地产物路径。新的 Relay 文件示例可使用 `output_mode: file`。旧 Relay 专用地址可移到 `upstream.<name>.endpoint`，并为相应 command 节点设置 `spec.upstream`。历史下载 ID 和上传路径沿用原接口。
+原生和虚拟工具继续共用 MCP 发现与调用接口。已有的嵌套 `output` 配置仍支持显式本地产物路径。新的 Relay 文件示例可使用 `output_mode: file`。Relay 地址配置在 `backends.<name>.endpoint`。command 节点通过 `spec.backend` 选择命令后端。历史下载 ID 和上传路径沿用原接口。
 
 <a id="reference-implementation"></a>
 ## Reference Implementation（参考实现与差距审查）

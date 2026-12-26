@@ -76,7 +76,7 @@ func TestE2E_UseCases_KubernetesRelay(t *testing.T) {
 	relayURL := startKubernetesRelayFixture(t, trace)
 	cfg, err := yaml.Marshal(map[string]any{
 		"mgmt":          map[string]bool{"enabled": false},
-		"upstream":      map[string]map[string]string{exampleRelayUpstream: {"endpoint": relayURL}},
+		"backends":      exampleRelayBackends(relayURL),
 		"virtual_tools": diagnostics.VirtualTools,
 	})
 	if err != nil {

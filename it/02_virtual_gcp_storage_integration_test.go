@@ -74,20 +74,26 @@ func TestE2E_MCP_GCPStorage(t *testing.T) {
 	}
 	project := genProject(t, "", "")
 	cleanup, baseURL := startMultiUpstreamServer(t, project, t.TempDir(), string(cfg),
-		"MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT="+relay.URL)
+		"MCP__BACKENDS__RELAY_BRIDGE__ENDPOINT="+relay.URL)
 	defer cleanup()
 
-	if got := mcpCallVirtualTool(t, baseURL, "gcp_gs_cat", map[string]any{"uri": manifestURI}); got != manifest {
+	objectArgs := func(path string) map[string]any {
+		return map[string]any{"bucket": "my-bucket", "objectPath": path}
+	}
+	if got := mcpCallVirtualTool(t, baseURL, "gcp_gs_cat", objectArgs("jobs/manifest.json")); got != manifest {
 		t.Fatalf("cat = %q, want %q", got, manifest)
 	}
-	if got := mcpCallVirtualTool(t, baseURL, "gcp_gs_cat_etl_platdev", map[string]any{"object": "jobs/deployed.json"}); got != manifest {
+	if got := mcpCallVirtualTool(t, baseURL, "gcp_gs_cat_etl_platdev", map[string]any{"objectPath": "jobs/deployed.json"}); got != manifest {
 		t.Fatalf("scoped cat = %q, want %q", got, manifest)
 	}
-	for _, test := range []struct{ tool, field, value string }{
-		{"gcp_gs_download", "uri", jarURI},
-		{"gcp_gs_download_etl_platdev", "object", "jobs/flink job.jar"},
+	for _, test := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"gcp_gs_download", objectArgs("jobs/flink job.jar")},
+		{"gcp_gs_download_etl_platdev", map[string]any{"bucket": "xxx-etl-dev", "objectPath": "jobs/flink job.jar"}},
 	} {
-		artifact := mustJSON(t, mcpCallVirtualTool(t, baseURL, test.tool, map[string]any{test.field: test.value}))
+		artifact := mustJSON(t, mcpCallVirtualTool(t, baseURL, test.tool, test.args))
 		downloadURL, _ := artifact["url"].(string)
 		if downloadURL == "" || artifact["size_bytes"] != float64(len(binary)) {
 			t.Fatalf("unexpected artifact: %+v", artifact)
@@ -105,23 +111,31 @@ func TestE2E_MCP_GCPStorage(t *testing.T) {
 		}
 	}
 
-	for _, test := range []struct{ tool, field, value, want string }{
-		{"gcp_gs_cat", "uri", "gs://my-bucket/large.json", "use the matching GCS download tool"},
-		{"gcp_gs_cat", "uri", "gs://my-bucket/*.json", "input_schema"},
-		{"gcp_gs_download", "uri", "file:///tmp/example", "input_schema"},
-		{"gcp_gs_download", "uri", "gs://my-bucket/old-relay.jar", "update Relay Server"},
-		{"gcp_gs_download", "uri", "gs://my-bucket/partial.jar", "exceeded the download size limit"},
-		{"gcp_gs_cat_etl_platdev", "object", "gs://xxx-etl-uat/jobs/deployed.json", "input_schema"},
-		{"gcp_gs_cat_etl_platdev", "object", "jobs/*.json", "input_schema"},
-		{"gcp_gs_download_etl_platdev", "uri", "gs://xxx-etl-uat/jobs/job.jar", "input_schema"},
+	for _, test := range []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"gcp_gs_cat", objectArgs("large.json"), "use the matching GCS download tool"},
+		{"gcp_gs_cat", objectArgs("*.json"), "input_schema"},
+		{"gcp_gs_cat", map[string]any{"bucket": "gs://my-bucket", "objectPath": "manifest.json"}, "input_schema"},
+		{"gcp_gs_cat", map[string]any{"bucket": "my-bucket"}, "input_schema"},
+		{"gcp_gs_cat", map[string]any{"objectPath": "manifest.json"}, "input_schema"},
+		{"gcp_gs_download", objectArgs("file:///tmp/example"), "input_schema"},
+		{"gcp_gs_download", map[string]any{"uri": jarURI}, "input_schema"},
+		{"gcp_gs_download", objectArgs("old-relay.jar"), "update Relay Server"},
+		{"gcp_gs_download", objectArgs("partial.jar"), "exceeded the download size limit"},
+		{"gcp_gs_cat_etl_platdev", map[string]any{"objectPath": "gs://xxx-etl-uat/jobs/deployed.json"}, "input_schema"},
+		{"gcp_gs_cat_etl_platdev", map[string]any{"objectPath": "jobs/*.json"}, "input_schema"},
+		{"gcp_gs_download_etl_platdev", map[string]any{"bucket": "xxx-etl-uat", "objectPath": "jobs/job.jar"}, "input_schema"},
 	} {
 		resp, _ := mcpHTTPCall(t, baseURL, "tools/call", map[string]any{
-			"name": test.tool, "arguments": map[string]any{test.field: test.value},
+			"name": test.tool, "arguments": test.args,
 		})
 		data, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil || !bytes.Contains(data, []byte(test.want)) {
-			t.Errorf("%s(%q) = %s, error %v; wanted %q", test.tool, test.value, data, err, test.want)
+			t.Errorf("%s(%v) = %s, error %v; wanted %q", test.tool, test.args, data, err, test.want)
 		}
 	}
 }

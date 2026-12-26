@@ -1,5 +1,29 @@
 {
   "$defs": {
+    "BackendTLSConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "ca_cert": {
+          "type": "string"
+        },
+        "client_cert": {
+          "type": "string"
+        },
+        "client_key": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "server_name": {
+          "type": "string"
+        },
+        "verify": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "CallSpec": {
       "additionalProperties": false,
       "properties": {
@@ -92,18 +116,133 @@
       },
       "type": "object"
     },
+    "CommandPermissions": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prefix_envs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "CommandSpec": {
       "additionalProperties": false,
-      "description": "Execute a fixed executable with an argument array. JSON-RPC mode can select a named relay with upstream and publish files to TFS with output_mode: file. Existing file output with a workdir exposes artifact.local_path.",
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "backend",
+              "target"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "via"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "transport"
+                ]
+              },
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "backend"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "target"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "backend"
+                ]
+              },
+              {
+                "required": [
+                  "target"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "upstream"
+                  ]
+                },
+                {
+                  "required": [
+                    "transport"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "dependentRequired": {},
+      "description": "Execute a fixed executable with an argument array. backend selects a named command execution boundary. A delegated command is sent as a namespaced tools/call.",
       "if": {
         "not": {
-          "properties": {
-            "mode": {
-              "const": "jsonrpc2"
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "required": [
+                    "backend"
+                  ]
+                },
+                {
+                  "required": [
+                    "target"
+                  ]
+                }
+              ]
+            },
+            {
+              "required": [
+                "upstream"
+              ]
+            },
+            {
+              "required": [
+                "transport"
+              ]
             }
-          },
-          "required": [
-            "mode"
           ]
         }
       },
@@ -123,6 +262,11 @@
           },
           "type": "array"
         },
+        "backend": {
+          "description": "Named command backend.",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "command": {
           "minLength": 1,
           "pattern": "^[^$]+$",
@@ -133,14 +277,6 @@
             "type": "string"
           },
           "type": "object"
-        },
-        "mode": {
-          "default": "direct",
-          "enum": [
-            "direct",
-            "jsonrpc2"
-          ],
-          "type": "string"
         },
         "output": {
           "$ref": "#/$defs/CommandOutput"
@@ -174,14 +310,32 @@
           "maxLength": 87384,
           "type": "string"
         },
+        "target": {
+          "deprecated": true,
+          "description": "Legacy alias for backend.",
+          "type": "string"
+        },
         "timeout": {
           "default": "60s",
           "minLength": 1,
           "type": "string"
         },
+        "transport": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "upstream": {
           "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
+        },
+        "via": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array",
+          "uniqueItems": true
         },
         "working_dir": {
           "type": "string"
@@ -193,11 +347,6 @@
       "then": {
         "not": {
           "anyOf": [
-            {
-              "required": [
-                "upstream"
-              ]
-            },
             {
               "properties": {
                 "output_mode": {
@@ -240,6 +389,12 @@
     "Config": {
       "additionalProperties": false,
       "properties": {
+        "backends": {
+          "additionalProperties": {
+            "$ref": "#/$defs/UpstreamEntryConfig"
+          },
+          "type": "object"
+        },
         "logging": {
           "$ref": "#/$defs/LoggingConfig"
         },
@@ -249,16 +404,32 @@
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
         },
+        "namespace_separator": {
+          "deprecated": true,
+          "enum": [
+            "__",
+            "_"
+          ],
+          "type": "string"
+        },
         "native_tools": {
           "$ref": "#/$defs/NativeToolsConfig"
         },
+        "routing": {
+          "$ref": "#/$defs/RoutingConfig"
+        },
         "server": {
           "$ref": "#/$defs/ServerConfig"
+        },
+        "settings": {
+          "$ref": "#/$defs/RoutingConfig",
+          "deprecated": true
         },
         "upstream": {
           "additionalProperties": {
             "$ref": "#/$defs/UpstreamEntryConfig"
           },
+          "deprecated": true,
           "type": "object"
         },
         "virtual_tools": {
@@ -360,6 +531,10 @@
       "additionalProperties": false,
       "description": "HTTP steps return an object with body and headers fields. The body field contains the parsed or raw response body; headers contains response header values. Pool and retry reference named middleware policies; omitted references use built-in defaults.",
       "properties": {
+        "backend": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "body": {},
         "headers": {
           "additionalProperties": {},
@@ -383,13 +558,10 @@
         },
         "retry": {
           "type": "string"
-        },
-        "upstream": {
-          "type": "string"
         }
       },
       "required": [
-        "upstream",
+        "backend",
         "method",
         "path"
       ],
@@ -561,6 +733,132 @@
       },
       "type": "object"
     },
+    "ProxySpec": {
+      "additionalProperties": false,
+      "description": "Call an MCP tool through a named backend. The tool defaults to the virtual tool name.",
+      "oneOf": [
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "upstream"
+                ]
+              },
+              {
+                "required": [
+                  "relay"
+                ]
+              },
+              {
+                "required": [
+                  "transport"
+                ]
+              },
+              {
+                "required": [
+                  "via"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "backend"
+          ]
+        },
+        {
+          "if": {
+            "required": [
+              "via"
+            ]
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "backend"
+                ]
+              },
+              {
+                "required": [
+                  "relay",
+                  "transport"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "upstream",
+            "tool"
+          ],
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "relay"
+                ]
+              },
+              {
+                "required": [
+                  "transport"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "backend": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "max_response_bytes": {
+          "default": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "relay": {
+          "deprecated": true,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "timeout": {
+          "default": "30s",
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool": {
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+          "type": "string"
+        },
+        "transport": {
+          "deprecated": true,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "upstream": {
+          "deprecated": true,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "via": {
+          "deprecated": true,
+          "items": {
+            "deprecated": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "RequireConfig": {
       "additionalProperties": false,
       "properties": {
@@ -643,6 +941,20 @@
       },
       "type": "object"
     },
+    "RoutingConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "namespace_separator": {
+          "default": "__",
+          "enum": [
+            "__",
+            "_"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ServerAuthConfig": {
       "additionalProperties": false,
       "properties": {
@@ -703,10 +1015,16 @@
         "cookie_token": {
           "type": "string"
         },
+        "cookie_token_env": {
+          "type": "string"
+        },
         "cookie_token_file": {
           "type": "string"
         },
         "web_token": {
+          "type": "string"
+        },
+        "web_token_env": {
           "type": "string"
         },
         "web_token_file": {
@@ -730,6 +1048,22 @@
             "properties": {
               "spec": {
                 "$ref": "#/$defs/CallSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "proxy"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/ProxySpec"
               }
             }
           }
@@ -838,6 +1172,7 @@
         "kind": {
           "enum": [
             "call",
+            "proxy",
             "http",
             "command",
             "jq",
@@ -877,6 +1212,12 @@
     "UpstreamAuthConfig": {
       "additionalProperties": false,
       "properties": {
+        "env": {
+          "type": "string"
+        },
+        "header": {
+          "type": "string"
+        },
         "oidc": {
           "$ref": "#/$defs/UpstreamOIDCConfig"
         },
@@ -888,15 +1229,216 @@
     },
     "UpstreamEntryConfig": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "relay"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "endpoint"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "url"
+                    ]
+                  }
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "permissions"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "transport"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "upstream"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "endpoint"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "url"
+                    ]
+                  }
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "permissions"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "if": {
+              "properties": {
+                "transport": {
+                  "const": "local"
+                }
+              }
+            },
+            "required": [
+              "transport"
+            ],
+            "then": {
+              "allOf": [
+                {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "auth"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "tls"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "endpoint"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "url"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
       "properties": {
+        "allow_executables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "auth": {
           "$ref": "#/$defs/UpstreamAuthConfig"
+        },
+        "auth_env": {
+          "type": "string"
+        },
+        "auth_header": {
+          "type": "string"
         },
         "enable_mcp_session_forward": {
           "type": "boolean"
         },
         "endpoint": {
           "type": "string"
+        },
+        "file_max_bytes": {
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "upstream",
+            "relay",
+            "command"
+          ],
+          "type": "string"
+        },
+        "permissions": {
+          "$ref": "#/$defs/CommandPermissions"
+        },
+        "prefix_envs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "relay_protocol": {
+          "type": "string"
+        },
+        "strip_meta": {
+          "type": "boolean"
+        },
+        "timeout": {
+          "type": "string"
+        },
+        "tls": {
+          "$ref": "#/$defs/BackendTLSConfig"
+        },
+        "transport": {
+          "description": "local or the name of a kind: relay backend.",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "via": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -919,6 +1461,9 @@
         "client_secret": {
           "type": "string"
         },
+        "client_secret_env": {
+          "type": "string"
+        },
         "client_secret_file": {
           "type": "string"
         },
@@ -929,6 +1474,9 @@
           "type": "boolean"
         },
         "private_key_id": {
+          "type": "string"
+        },
+        "resource": {
           "type": "string"
         },
         "scopes": {
@@ -955,6 +1503,9 @@
           "type": "object"
         },
         "name": {
+          "type": "string"
+        },
+        "namespace": {
           "type": "string"
         },
         "pipeline": {
@@ -991,6 +1542,9 @@
         "name": {
           "type": "string"
         },
+        "namespace": {
+          "type": "string"
+        },
         "pipeline": {
           "items": {
             "additionalProperties": {},
@@ -1007,6 +1561,12 @@
   "additionalProperties": true,
   "description": "Schema for mcpfather MCP server configuration ($HOME/.\u003cbinary\u003e/config.yaml). Generated from Go structs in mcpconfig + mcpvirtual/config + mcpvirtual/pipeline.",
   "properties": {
+    "backends": {
+      "additionalProperties": {
+        "$ref": "#/$defs/UpstreamEntryConfig"
+      },
+      "type": "object"
+    },
     "logging": {
       "$ref": "#/$defs/LoggingConfig"
     },
@@ -1016,16 +1576,32 @@
     "middleware": {
       "$ref": "#/$defs/MiddlewareConfig"
     },
+    "namespace_separator": {
+      "deprecated": true,
+      "enum": [
+        "__",
+        "_"
+      ],
+      "type": "string"
+    },
     "native_tools": {
       "$ref": "#/$defs/NativeToolsConfig"
     },
+    "routing": {
+      "$ref": "#/$defs/RoutingConfig"
+    },
     "server": {
       "$ref": "#/$defs/ServerConfig"
+    },
+    "settings": {
+      "$ref": "#/$defs/RoutingConfig",
+      "deprecated": true
     },
     "upstream": {
       "additionalProperties": {
         "$ref": "#/$defs/UpstreamEntryConfig"
       },
+      "deprecated": true,
       "type": "object"
     },
     "virtual_tools": {

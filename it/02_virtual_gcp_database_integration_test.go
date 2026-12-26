@@ -47,7 +47,10 @@ func TestE2E_MCP_GCPDatabaseQueries(t *testing.T) {
 		}
 		tools = append(tools, cfg.VirtualTools...)
 	}
-	cfg, err := yaml.Marshal(map[string]any{"virtual_tools": tools, "upstream": map[string]any{exampleRelayUpstream: map[string]string{"endpoint": relay.URL}}})
+	cfg, err := yaml.Marshal(map[string]any{
+		"virtual_tools": tools,
+		"backends":      exampleRelayBackends(relay.URL),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

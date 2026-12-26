@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -21,10 +22,12 @@ func TestE2E_MCP_ToolCallUpstreamMetadata(t *testing.T) {
 
 	project := genProjectWithSpec(t, "testdata/mcp_upstream_spec.yaml", "", "")
 	cfg := fmt.Sprintf(`
-upstream:
+backends:
   default:
+    kind: relay
     endpoint: %s
   sonarqube:
+    kind: relay
     endpoint: %s
 virtual_tools:
   - name: forward_named_rpc
@@ -33,7 +36,7 @@ virtual_tools:
       - id: forward
         kind: http
         spec:
-          upstream: sonarqube
+          backend: sonarqube
           method: POST
           path: /mcp
           body: $input.request
@@ -58,7 +61,7 @@ virtual_tools:
 	defer cleanup()
 
 	t.Run("generated unit tests", func(t *testing.T) {
-		cmd := exec.Command("go", "test", "-count=1", "./pkg/helpers", "-run", "^TestMarshalUpstreamJSON$")
+		cmd := exec.Command("go", "test", "-count=1", "./pkg/helpers", "-run", "^Test(MarshalUpstreamJSON|NamedBackendCompatibility|BackendTransportValidation|NamespaceSeparatorSettings|ProxyCONNECTCarriesOIDCAndMCP)$")
 		cmd.Dir = project
 		cmd.Env = append(os.Environ(), testBuildEnv(t)...)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -78,11 +81,11 @@ virtual_tools:
 		want       string
 	}{
 		{"native_default", "ForwardRequest", "body", plain,
-			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"},"_meta":{"upstream":"default"}}}`},
+			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"default__issues","arguments":{"limit":10,"project":"example"}}}`},
 		{"virtual_call_uses_native_default", "forward_native_rpc", "request", existing,
-			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"},"_meta":{"upstream":"default","progressToken":"p1","trace":{"sampled":true}}}}`},
+			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"default__issues","arguments":{"limit":10,"project":"example"},"_meta":{"progressToken":"p1","trace":{"sampled":true}}}}`},
 		{"virtual_http_uses_named_backend", "forward_named_rpc", "request", existing,
-			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"issues","arguments":{"limit":10,"project":"example"},"_meta":{"upstream":"sonarqube","progressToken":"p1","trace":{"sampled":true}}}}`},
+			`{"jsonrpc":"2.0","id":"relay-42","method":"tools/call","params":{"name":"sonarqube__issues","arguments":{"limit":10,"project":"example"},"_meta":{"progressToken":"p1","trace":{"sampled":true}}}}`},
 		{"virtual_http_preserves_other_rpc", "forward_named_rpc", "request", list, list},
 		{"native_preserves_rest", "ForwardRequest", "body", rest, rest},
 	} {
@@ -115,6 +118,52 @@ virtual_tools:
 				t.Fatalf("unexpected upstream requests: %#v", requests)
 			}
 			assertJSONEqual(t, []byte(tc.want), string(requests[0].Body))
+		})
+	}
+}
+
+func TestE2E_MCP_LegacyExampleUpstreams(t *testing.T) {
+	mock := startMockUpstream(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/legacy-probe" || r.Header.Get("Authorization") != "Bearer legacy-fixture-token" {
+			http.Error(w, "unexpected legacy backend configuration", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"status":"legacy-upstream-ok"}`)
+	})
+	defer mock.Close()
+
+	project := genProject(t, "", "")
+	dir := filepath.Join(repoRoot(t), "pkg", "generator", "skills", "virtual-tool-creator", "resources", "legacy")
+	for _, name := range []string{"sonarqube", "sonatypeiq", "sonatypenexus"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join(dir, name+"-example-config.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A named test backend must be loaded from the legacy map, not the
+			// built-in default backend or an environment override.
+			prefix := fmt.Sprintf(`upstream:
+  legacy-probe:
+    endpoint: %q
+    auth:
+      static:
+        web_token: legacy-fixture-token
+`, mock.server.URL)
+			cfg := strings.Replace(string(data), "\nupstream:\n", "\n"+prefix, 1) + `
+  - name: legacy_config_probe
+    input_schema: {type: object}
+    pipeline:
+      - id: request
+        kind: http
+        spec: {upstream: legacy-probe, method: GET, path: /legacy-probe, parse: json}
+      - id: done
+        kind: return
+        spec: {from: $request.body}
+`
+			cleanup, url := startMultiUpstreamServer(t, project, t.TempDir(), cfg)
+			defer cleanup()
+			assertJSONEqual(t, []byte(`{"status":"legacy-upstream-ok"}`), mcpCallVirtualTool(t, url, "legacy_config_probe", nil))
 		})
 	}
 }

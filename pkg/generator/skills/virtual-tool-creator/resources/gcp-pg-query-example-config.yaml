@@ -9,9 +9,26 @@ mgmt:
 logging:
   level: 0
 
-upstream:
-  mcp-relay-proxy:
+settings:
+  namespace_separator: "__"
+
+backends:
+  relay-bridge:
+    kind: relay
     endpoint: http://127.0.0.1:8080/
+    # Authenticates the Relay Bridge or CONNECT proxy itself.
+    # auth:
+    #   oidc:
+    #     enabled: false
+    #     discovery_url: ""
+    #     client_id: ""
+    #     client_secret_env: RELAY_BRIDGE_OIDC_SECRET
+    #   static:
+    #     web_token_env: RELAY_BRIDGE_TOKEN
+  command-exec:
+    kind: command
+    transport: relay-bridge
+    # JSON-RPC uses relay-bridge.auth. The host command uses its own cloud or cluster credentials.
 
 native_tools: {}
 
@@ -59,8 +76,7 @@ virtual_tools:
       - id: rows
         kind: command
         spec: &pg_command
-          mode: jsonrpc2
-          upstream: mcp-relay-proxy
+          backend: command-exec
           command: gcloud
           parse: json
           args:

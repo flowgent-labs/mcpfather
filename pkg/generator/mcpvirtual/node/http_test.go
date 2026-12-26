@@ -31,7 +31,7 @@ func TestHTTPNode_WrapsBodyAndSingleValueHeaders(t *testing.T) {
 	}}
 	step := &pipeline.StepConfig{
 		Kind: "http",
-		Spec: pipeline.StepSpec{Upstream: "iq", Pool: "iq-pool", Retry: "iq-read", Method: "GET", Path: "/assets/index.html", Parse: "json"},
+		Spec: pipeline.StepSpec{Backend: "iq", Pool: "iq-pool", Retry: "iq-read", Method: "GET", Path: "/assets/index.html", Parse: "json"},
 	}
 
 	got, err := HTTPNode(context.Background(), step, newMockCtx(nil), client)
@@ -65,10 +65,10 @@ func TestHTTPNode_NormalizesMultiValueResponseHeaders(t *testing.T) {
 	step := &pipeline.StepConfig{
 		Kind: "http",
 		Spec: pipeline.StepSpec{
-			Upstream: "iq",
-			Method:   "GET",
-			Path:     "/assets/index.html",
-			Parse:    "json",
+			Backend: "iq",
+			Method:  "GET",
+			Path:    "/assets/index.html",
+			Parse:   "json",
 		},
 	}
 

@@ -11,14 +11,40 @@ mgmt:
 logging:
   level: 0
 
-upstream:
-  mcp-relay-proxy:
+settings:
+  namespace_separator: "__"
+
+backends:
+  relay-bridge:
+    kind: relay
     endpoint: http://127.0.0.1:8080/
+    # Authenticates the Relay Bridge or CONNECT proxy itself.
+    # auth:
+    #   oidc:
+    #     enabled: false
+    #     discovery_url: ""
+    #     client_id: ""
+    #     client_secret_env: RELAY_BRIDGE_OIDC_SECRET
+    #   static:
+    #     web_token_env: RELAY_BRIDGE_TOKEN
+  command-exec:
+    kind: command
+    transport: relay-bridge
+    # JSON-RPC uses relay-bridge.auth. The host command uses its own cloud or cluster credentials.
+  # direct-exec:
+  #   kind: command
+  #   transport: local
+  #   # Local commands use the process identity and permissions.
+  #   permissions:
+  #     prefix_envs: [KUBE_]
+  #     allow: ["Bash(gcloud *)"]
+  #   timeout: 60s
 
 native_tools: {} # Set expose to select native tools.
 
 virtual_tools:
   - name: gcp_log_query
+    # namespace: command-exec  # Publish the optional namespaced tool.
     description: Query Cloud Logging by UTC time range, optional resource and workload filters, and a keyword; return a TFS artifact address.
     input_schema: &gcp_log_input
       type: object
@@ -146,8 +172,7 @@ virtual_tools:
         id: logs
         kind: command
         spec:
-          mode: jsonrpc2
-          upstream: mcp-relay-proxy
+          backend: command-exec
           shell: bash
           command: gcloud
           env: {KUBE_LOG_LEVEL: '1'}

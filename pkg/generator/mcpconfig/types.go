@@ -7,7 +7,11 @@
 // The JSON Schema is derived automatically via reflection.
 package mcpconfig
 
-import "strconv"
+import (
+	"cmp"
+	"crypto/tls"
+	"strconv"
+)
 
 const DefaultTFSCleanJobTTLSeconds = 1800
 
@@ -15,13 +19,27 @@ const DefaultTFSCleanJobTTLSeconds = 1800
 
 // Config is the root configuration for the MCP server.
 type Config struct {
-	Server       ServerConfig                   `yaml:"server"`
-	Upstream     map[string]UpstreamEntryConfig `yaml:"upstream"`
-	Middleware   MiddlewareConfig               `yaml:"middleware"`
-	Tools        NativeToolsConfig              `yaml:"native_tools"`
-	Mgmt         MgmtConfig                     `yaml:"mgmt"`
-	Logging      LoggingConfig                  `yaml:"logging"`
-	VirtualTools []VirtualToolPipelineConfig    `yaml:"virtual_tools"`
+	Server             ServerConfig                   `yaml:"server"`
+	Mgmt               MgmtConfig                     `yaml:"mgmt"`
+	Logging            LoggingConfig                  `yaml:"logging"`
+	Middleware         MiddlewareConfig               `yaml:"middleware"`
+	Routing            RoutingConfig                  `yaml:"routing"`
+	Backends           map[string]UpstreamEntryConfig `yaml:"backends"`
+	Upstream           map[string]UpstreamEntryConfig `yaml:"upstream,omitempty" schema:"deprecated"` // Legacy alias.
+	Tools              NativeToolsConfig              `yaml:"native_tools"`
+	VirtualTools       []VirtualToolPipelineConfig    `yaml:"virtual_tools"`
+	Settings           RoutingConfig                  `yaml:"settings,omitempty" schema:"deprecated"` // Legacy alias.
+	NamespaceSeparator string                         `yaml:"namespace_separator,omitempty"`          // Legacy alias.
+}
+
+// RoutingConfig defines the tool namespace convention used for backend routing.
+type RoutingConfig struct {
+	NamespaceSeparator string `yaml:"namespace_separator"`
+}
+
+// EffectiveNamespaceSeparator resolves the canonical key and its older aliases.
+func (r RoutingConfig) EffectiveNamespaceSeparator(settings RoutingConfig, legacy string) string {
+	return cmp.Or(r.NamespaceSeparator, settings.NamespaceSeparator, legacy)
 }
 
 // MiddlewareConfig defines reusable outbound HTTP middleware policies. HTTP
@@ -111,9 +129,40 @@ type TFSConfig struct {
 // UpstreamEntryConfig configures a named upstream backend for http pipeline nodes
 // and native tool forwarding. The key "default" is the primary upstream.
 type UpstreamEntryConfig struct {
-	Endpoint                string             `yaml:"endpoint"`
-	EnableMCPSessionForward bool               `yaml:"enable_mcp_session_forward"`
-	Auth                    UpstreamAuthConfig `yaml:"auth"`
+	Kind                    string              `yaml:"kind,omitempty"`
+	URL                     string              `yaml:"url,omitempty"`
+	Endpoint                string              `yaml:"endpoint,omitempty"`
+	Transport               string              `yaml:"transport,omitempty"`
+	RelayProtocol           string              `yaml:"relay_protocol,omitempty"`
+	TLS                     *BackendTLSConfig   `yaml:"tls,omitempty"`
+	StripMeta               *bool               `yaml:"strip_meta,omitempty"`
+	Via                     []string            `yaml:"via,omitempty"`
+	EnableMCPSessionForward bool                `yaml:"enable_mcp_session_forward"`
+	Auth                    UpstreamAuthConfig  `yaml:"auth"`
+	AuthHeader              string              `yaml:"auth_header,omitempty"`
+	AuthEnv                 string              `yaml:"auth_env,omitempty"`
+	Permissions             *CommandPermissions `yaml:"permissions,omitempty"`
+	AllowExecutables        []string            `yaml:"allow_executables,omitempty"`
+	PrefixEnvs              []string            `yaml:"prefix_envs,omitempty"`
+	Timeout                 string              `yaml:"timeout,omitempty"`
+	FileMaxBytes            int64               `yaml:"file_max_bytes,omitempty"`
+	TLSConfig               *tls.Config         `yaml:"-"`
+}
+
+// BackendTLSConfig defines TLS policy for an outbound HTTPS connection.
+type BackendTLSConfig struct {
+	Enabled    *bool  `yaml:"enabled,omitempty"`
+	Verify     *bool  `yaml:"verify,omitempty"`
+	CACert     string `yaml:"ca_cert,omitempty"`
+	ClientCert string `yaml:"client_cert,omitempty"`
+	ClientKey  string `yaml:"client_key,omitempty"`
+	ServerName string `yaml:"server_name,omitempty"`
+}
+
+type CommandPermissions struct {
+	PrefixEnvs []string `yaml:"prefix_envs,omitempty"`
+	Allow      []string `yaml:"allow,omitempty"`
+	Deny       []string `yaml:"deny,omitempty"`
 }
 
 // ---- auth ----
@@ -138,21 +187,30 @@ type ServerOIDCConfig struct {
 
 // UpstreamAuthConfig holds authentication settings for upstream API calls.
 type UpstreamAuthConfig struct {
+	Header string             `yaml:"header,omitempty"`
+	Env    string             `yaml:"env,omitempty"`
 	OIDC   UpstreamOIDCConfig `yaml:"oidc"`
 	Static StaticAuthConfig   `yaml:"static"`
 }
 
+// Configured reports whether this backend has a credential source.
+func (a UpstreamAuthConfig) Configured() bool {
+	return a.OIDC.Enabled || a.Env != "" || a.Static != (StaticAuthConfig{})
+}
+
 // UpstreamOIDCConfig configures machine-to-machine OIDC token exchange.
 type UpstreamOIDCConfig struct {
-	Enabled      bool   `yaml:"enabled"`
-	DiscoveryURL string `yaml:"discovery_url"`
-	ClientID     string `yaml:"client_id"`
-	AuthMethod   string `yaml:"auth_method"`
-	ClientSecret string `yaml:"client_secret"`
+	Enabled         bool   `yaml:"enabled"`
+	DiscoveryURL    string `yaml:"discovery_url"`
+	ClientID        string `yaml:"client_id"`
+	AuthMethod      string `yaml:"auth_method"`
+	ClientSecret    string `yaml:"client_secret"`
+	ClientSecretEnv string `yaml:"client_secret_env,omitempty"`
 	// ClientSecretFile points to a file containing the OIDC client secret.
 	// It is primarily used by Kubernetes CSI secret mounts.
 	ClientSecretFile     string `yaml:"client_secret_file"`
 	Scopes               string `yaml:"scopes"`
+	Resource             string `yaml:"resource"`
 	PrivateKeyID         string `yaml:"private_key_id"`
 	ClientPrivateKey     string `yaml:"client_private_key"`
 	ClientPrivateKeyFile string `yaml:"client_private_key_file"`
@@ -161,8 +219,10 @@ type UpstreamOIDCConfig struct {
 // StaticAuthConfig holds static credentials for legacy / simple upstream APIs.
 type StaticAuthConfig struct {
 	WebToken        string `yaml:"web_token"`
+	WebTokenEnv     string `yaml:"web_token_env,omitempty"`
 	WebTokenFile    string `yaml:"web_token_file"`
 	CookieToken     string `yaml:"cookie_token"`
+	CookieTokenEnv  string `yaml:"cookie_token_env,omitempty"`
 	CookieTokenFile string `yaml:"cookie_token_file"`
 }
 
@@ -253,6 +313,7 @@ type LoggingConfig struct {
 // Schema: https://github.com/flowgent-labs/mcpfather/blob/main/.agents/skills/virtual-tool-creator/resources/dsl-schema.json
 type VirtualToolPipelineConfig struct {
 	Name        string                   `yaml:"name"`
+	Namespace   string                   `yaml:"namespace,omitempty"`
 	Description string                   `yaml:"description"`
 	Enabled     *bool                    `yaml:"enabled,omitempty"`
 	InputSchema map[string]interface{}   `yaml:"input_schema"`

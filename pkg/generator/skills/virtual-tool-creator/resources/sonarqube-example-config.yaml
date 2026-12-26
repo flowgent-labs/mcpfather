@@ -71,12 +71,17 @@ mgmt:
       task: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
     labels: {}                 # static labels added to every metric
 
+settings:
+  namespace_separator: "__"
+
 # ---- Backend (outbound upstream) ----
-upstream:
+backends:
   default:
+    kind: upstream
     endpoint: ""               # primary upstream API base URL (e.g. https://api.example.com)
     # When true, the MCP session ID is forwarded as X-MCP-Session-ID header.
     enable_mcp_session_forward: true
+    # Authenticates this upstream API directly.
     auth:
       # OIDC client credentials flow (machine-to-machine)
       oidc:
@@ -84,10 +89,12 @@ upstream:
         discovery_url: ""     # full OIDC discovery URL
         client_id: ""
         client_secret: ""
+        # client_secret_env: UPSTREAM_OIDC_SECRET
         scopes: "openid"       # space-separated scope list
 
       # Static credentials for legacy / simple APIs
       static:
+        # web_token_env: UPSTREAM_WEB_TOKEN
         web_token: ""       # static Bearer token
         web_token_file: ""   # path to file containing bearer token (K8s secrets)
         cookie_token: ""        # static cookie (e.g. JSESSIONID for legacy systems)
@@ -95,6 +102,7 @@ upstream:
 
   # Additional named backends referenced by http pipeline steps.
   # sonarqube:
+  #   kind: upstream
   #   endpoint: https://sonarqube.example.com
   #   enable_mcp_session_forward: true
   #   auth:
@@ -196,7 +204,7 @@ virtual_tools:
       - id: issueSeed
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/issues/search
           parse: json
@@ -233,7 +241,7 @@ virtual_tools:
             - id: issuePage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/issues/search
                 parse: json
@@ -265,7 +273,7 @@ virtual_tools:
       - id: coverageSeed
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/measures/component_tree
           parse: json
@@ -301,7 +309,7 @@ virtual_tools:
             - id: coveragePage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/measures/component_tree
                 parse: json
@@ -359,7 +367,7 @@ virtual_tools:
       - id: duplicateSeed
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/measures/component_tree
           parse: json
@@ -395,7 +403,7 @@ virtual_tools:
             - id: duplicatePage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/measures/component_tree
                 parse: json
@@ -461,7 +469,7 @@ virtual_tools:
             - id: sourceLines
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/sources/lines
                 parse: json

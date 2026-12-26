@@ -175,8 +175,8 @@ func kubernetesFixtureTools(t *testing.T, cfg *config.Config) (map[string]pipeli
 				continue
 			}
 			spec := step.Spec.Command
-			if !slices.Contains([]string{"kubectl", "egctl"}, spec.Command) || spec.Mode != "jsonrpc2" ||
-				spec.Upstream != exampleRelayUpstream || spec.Env["KUBECONFIG"] == "" {
+			if !slices.Contains([]string{"kubectl", "egctl"}, spec.Command) ||
+				spec.Backend != pipeline.DefaultCommandBackend || spec.Env["KUBECONFIG"] == "" {
 				t.Fatalf("unexpected executable configuration in %s: %#v", tool.Name, spec)
 			}
 		}

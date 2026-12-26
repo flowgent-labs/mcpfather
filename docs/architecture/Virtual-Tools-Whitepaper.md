@@ -7,7 +7,7 @@
 | Updated | 2026-12-20 |
 | Type | Architecture / Interface Specification |
 | Scope | OpenAPI generation, native tools, virtual tools, Relay and TFS |
-| Companion | [中文](MCPFather-Native-Virtual-Tools-Whitepaper_ZH.md) |
+| Companion | [中文](Virtual-Tools-Whitepaper_ZH.md) |
 
 Contents: [Abstract](#abstract) · [Motivation](#motivation) · [Specification](#specification) · [Rationale](#rationale) · [Backwards Compatibility](#backwards-compatibility) · [Reference Implementation](#reference-implementation) · [Security Considerations](#security-considerations) · [Test Cases](#test-cases) · [References](#references)
 
@@ -46,7 +46,7 @@ Uppercase MUST, MUST NOT, SHOULD, SHOULD NOT and MAY carry the meanings in [BCP 
 | Generator | Selects operations and emits handlers, runtime helpers, deployment files and a client script |
 | Generated server | Registers tools, resolves upstream configuration and executes pipelines |
 | Agent | Discovers tools and supplies inputs |
-| MCP Relay Proxy / Server | Carries JSON-RPC across the shared queue and runs host-approved commands |
+| MCP Relay Bridge / Server | Carries JSON-RPC across the shared queue and runs host-approved commands |
 | TFS | Stages files and serves reusable, time-limited download URLs |
 
 ### 3. Topology and call phases
@@ -93,7 +93,7 @@ paths:
       operationId: getProject
 ```
 
-With the Jira origin in `upstream.default.endpoint`, `GetProject({"projectIdOrKey":"DEMO","expand":"description"})` produces `GET /rest/api/2/project/DEMO?expand=description`. Credentials are selected from the backend configuration. Generation filters `--includes` and `--excludes` select emitted operations. `native_tools.expose` controls runtime registration.
+With the Jira origin in `backends.default.endpoint`, `GetProject({"projectIdOrKey":"DEMO","expand":"description"})` produces `GET /rest/api/2/project/DEMO?expand=description`. Credentials are selected from the backend configuration. Generation filters `--includes` and `--excludes` select emitted operations. `native_tools.expose` controls runtime registration.
 
 ### 5. Virtual tool definition and execution
 
@@ -114,7 +114,7 @@ A virtual tool defines `name`, `input_schema` and an ordered `pipeline`. Optiona
 This recipe combines a native Jira call, a hypothetical release API, a jq predicate and a small item pipeline. The requirement fails when the published list is empty.
 
 ```yaml
-upstream:
+backends:
   default: {endpoint: 'https://jira.example.test'}
   releases: {endpoint: 'https://releases.example.test'}
 virtual_tools:
@@ -129,7 +129,7 @@ virtual_tools:
         spec: {tool: GetProject, args: {projectIdOrKey: $input.key}, parse: json}
       - id: releases
         kind: http
-        spec: {upstream: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
+        spec: {backend: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
       - id: selected
         kind: jq
         spec: {from: $releases.body, expr: '[.items[] | select(.published)]'}
@@ -155,16 +155,15 @@ virtual_tools:
 
 ### 6. Command use cases and the Relay contract
 
-Use `command` for an operator-approved CLI, such as a read-only diagnostic or log export. `mode: direct` starts the executable on the generated server's host. `mode: jsonrpc2` POSTs a `vtools/cmd/exec` envelope to the exact endpoint selected by `spec.upstream`. Endpoint and credentials come from `upstream.<name>`.
+Use `command` for an operator-approved CLI, such as a read-only diagnostic or log export. `spec.backend` selects a local execution boundary or a command backend delegated to Relay. Omit `spec.mode`. The backend endpoint selects either the file Bridge or the standalone Relay listener. Both receive MCP `tools/call`. Keep the argv template in the virtual tool.
 
-This step reads logs for a Pod selected by an earlier step with ID `pod`. Its backend can be configured as `upstream.mcp-relay-proxy.endpoint: http://127.0.0.1:8080/`.
+This step reads logs for a Pod selected by an earlier step with ID `pod`. The `command-exec` backend delegates to the `relay-bridge` backend, through its `transport: relay-bridge`. The Bridge endpoint is `http://127.0.0.1:8080/`.
 
 ```yaml
 id: logs
 kind: command
 spec:
-  mode: jsonrpc2
-  upstream: mcp-relay-proxy
+  backend: command-exec
   shell: bash
   command: kubectl
   args: [logs, 'pod/{{.pod}}', '--namespace=workloads', '--tail=50']
@@ -173,40 +172,46 @@ spec:
   output_mode: file
 ```
 
-MCPFather renders argv before sending. The command ID is independent of the agent's MCP call ID. The config field `output_mode` maps to `params.output.mode` on the wire.
+MCPFather renders argv before sending. The command ID is independent of the agent's MCP call ID. The config field `output_mode` maps to `params.arguments.output.mode` on the wire.
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": "cmd-example",
-  "method": "vtools/cmd/exec",
+  "method": "tools/call",
   "params": {
-    "shell": "bash",
-    "command": "kubectl",
-    "args": ["logs", "pod/example-api-0", "--namespace=workloads", "--tail=50"],
-    "env": {"KUBECONFIG": "$HOME/.kube/config.gke.myproject_automation", "KUBE_LOG_LEVEL": "1"},
-    "timeout": "30s",
-    "parse": "text",
-    "output": {"mode": "file"}
+    "name": "command-exec__pod_logs",
+    "arguments": {
+      "shell": "bash",
+      "command": "kubectl",
+      "args": ["logs", "pod/example-api-0", "--namespace=workloads", "--tail=50"],
+      "env": {"KUBECONFIG": "$HOME/.kube/config.gke.myproject_automation", "KUBE_LOG_LEVEL": "1"},
+      "timeout": "30s",
+      "parse": "text",
+      "output": {"mode": "file"}
+    }
   }
 }
 ```
 
-The proxy queues the request. The host Relay authorizes the executable and environment, runs the command and sends the response through the proxy:
+The proxy queues the request. The host Relay authorizes the executable and environment, runs the command and sends the response through the proxy.
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": "cmd-example",
   "result": {
-    "exit_code": 0,
-    "stderr": "",
-    "artifact": {
-      "host_path": "/host/project/.cache/command.log",
-      "vm_path": "/workspace/.cache/artifacts/command.log",
-      "line_count": 1,
-      "size_bytes": 12,
-      "truncated": false
+    "content": [],
+    "structuredContent": {
+      "exit_code": 0,
+      "stderr": "",
+      "artifact": {
+        "host_path": "/host/project/.cache/command.log",
+        "vm_path": "/workspace/.cache/artifacts/command.log",
+        "line_count": 1,
+        "size_bytes": 12,
+        "truncated": false
+      }
     }
   }
 }
@@ -215,6 +220,18 @@ The proxy queues the request. The host Relay authorizes the executable and envir
 Inline output includes `stdout`, `stderr` and `exit_code`. MCPFather matches the response ID and requires either `result` or `error`. For example, a Relay timeout can send `{"jsonrpc":"2.0","id":"cmd-example","error":{"code":-32000,"message":"command timed out","data":{"exit_code":-1,"reason":"timeout","stdout":"","stderr":""}}}`.
 
 `timeout` bounds the MCPFather request. The host Relay configures its own execution timeout and project working directory. MCPFather uses `parse` for inline stdout. For the example, Relay may export `MCP_RELAY_COMMAND_ENV_KUBECONFIG` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL` at startup. It expands `$HOME` using its execution account and matches requested environment values against those exports before injection.
+
+### Core request flow
+
+OpenCode, Claude Code and Codex send `tools/call` to MCPFather. A virtual tool can advertise `namespace__tool`, with the public namespace independent of its execution backend. MCPFather validates the input and resolves the command or upstream arguments. Both command and proxy steps select the route with `spec.backend`. A backend delegated to Relay sends another `tools/call` with that backend's namespace prefix. The file Bridge forwards the packet unchanged through the shared mailbox. A network Relay receives the same packet over Streamable HTTP.
+
+Relay Server splits the name at the first configured separator and dispatches it through its backend table. For an upstream, it strips that prefix and uses the remaining name as the MCP tool name. For a relay backend, it strips the prefix and forwards to another Relay. For a command backend, it validates the local execution boundary before invoking the program. The response follows the same path by request ID.
+
+### Namespaces and interoperability
+
+The default separator is `__`. Set `settings.namespace_separator` to `"_"` on MCPFather and match it in `relayer.namespace_separator` at each Relay hop when the route uses single-underscore names. Namespace identifiers cannot contain the configured separator or end in an underscore. Tool suffixes preserve underscores. Each hop consumes its own prefix, so `relay-west__clickhouse__run_query` can terminate as `run_query`. The application sends protocol metadata in `_meta` and keeps endpoint and authentication settings with the operator configuration.
+
+Direct Relay runs as a standard MCP upstream for policy gateways such as fold, agentgateway, or ContextForge. File transport extends the same namespaced MCP call contract across a shared-directory sandbox boundary. A gateway can place the mailbox ingress behind one of its own upstream entries. [Proxy Modes draft §8.2](https://www.ietf.org/archive/id/draft-gaikwad-agent-proxy-modes-00.html#section-8.2) · [MCP SEP-993](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/993) · [fold example](https://docs.fold.run/try-the-demo/)
 
 ### 7. TFS file lifecycle
 
@@ -239,7 +256,7 @@ Generated projects ship a Dockerfile, Helm chart and `mcpclient.sh`. The server 
 <a id="backwards-compatibility"></a>
 ## Backwards Compatibility
 
-Native MCP clients and virtual tools share the same discovery and call interfaces. Existing nested `output` configurations still support explicit local artifact paths. New Relay file recipes can use `output_mode: file`. Configurations that used a dedicated Relay endpoint move it to `upstream.<name>.endpoint` and add `spec.upstream` to each relevant step. Legacy download IDs and uploads keep their routes.
+Native MCP clients and virtual tools share the same discovery and call interfaces. Existing nested `output` configurations still support explicit local artifact paths. New Relay file recipes can use `output_mode: file`. The loader accepts legacy `upstream` and command step selectors. Matching `backends` entries take precedence. Both Relay peers must support namespaced `tools/call` before using the new wire format. Legacy download IDs and uploads keep their routes.
 
 <a id="reference-implementation"></a>
 ## Reference Implementation

@@ -46,7 +46,7 @@ func TestGenerateHelpers_NoErrorOnSuccess(t *testing.T) {
 		"http.DefaultTransport.(*http.Transport).Clone()",
 		"transport.MaxIdleConnsPerHost = config.MaxIdleConnsPerHost",
 		"transport.MaxConnsPerHost = config.MaxConnsPerHost",
-		"doResilientUpstreamRequest(ctx, pool, retry, req)",
+		"doResilientUpstreamRequest(ctx, pool, retry, upstream, req)",
 	} {
 		if !strings.Contains(generated, want) {
 			t.Errorf("generated client missing %q", want)

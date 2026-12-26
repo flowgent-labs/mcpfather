@@ -23,6 +23,15 @@ func (g *Generator) GenerateHelpers() error {
 	if err := g.generateClientGo(); err != nil {
 		return err
 	}
+	if err := g.generateClientHelper("proxy"); err != nil {
+		return err
+	}
+	if err := g.generateClientHelper("backends"); err != nil {
+		return err
+	}
+	if err := g.generateClientHelper("backend_http"); err != nil {
+		return err
+	}
 	return g.generateRequestLog()
 }
 
@@ -111,40 +120,42 @@ func (g *Generator) generateResourceServerGo() error {
 
 // generateClientGo creates the client.go file (ForwardRequest, params helpers)
 func (g *Generator) generateClientGo() error {
-	clientTemplate, err := templatesFS.ReadFile("templates/client.templ")
-	if err != nil {
-		return fmt.Errorf("failed to read client template file: %w", err)
+	if err := g.generateClientHelper("client"); err != nil {
+		return err
 	}
 
-	tmpl, err := template.New("client").Parse(string(clientTemplate))
+	// Remove old params.go if it exists from a previous generation
+	oldFile := filepath.Join(g.outputDir, "pkg", "helpers", "params.go")
+	os.Remove(oldFile)
+	return nil
+}
+
+func (g *Generator) generateClientHelper(name string) error {
+	clientTemplate, err := templatesFS.ReadFile("templates/" + name + ".templ")
 	if err != nil {
-		return fmt.Errorf("failed to parse client template: %w", err)
+		return fmt.Errorf("failed to read %s template: %w", name, err)
+	}
+
+	tmpl, err := template.New(name).Parse(string(clientTemplate))
+	if err != nil {
+		return fmt.Errorf("failed to parse %s template: %w", name, err)
 	}
 
 	data := struct{ ModuleName string }{ModuleName: BuildModuleName(g.outputDir)}
 
 	var buffer bytes.Buffer
 	if err := tmpl.Execute(&buffer, data); err != nil {
-		return fmt.Errorf("failed to execute client template: %w", err)
+		return fmt.Errorf("failed to execute %s template: %w", name, err)
 	}
 
 	formattedCode, err := format.Source(buffer.Bytes())
 	if err != nil {
-		return fmt.Errorf("failed to format generated client code: %w", err)
+		return fmt.Errorf("failed to format generated %s code: %w", name, err)
 	}
 
-	err = writeFileContent(g.outputDir+"/pkg/helpers", "client.go", func() ([]byte, error) {
+	return writeFileContent(g.outputDir+"/pkg/helpers", name+".go", func() ([]byte, error) {
 		return formattedCode, nil
 	})
-	if err != nil {
-		return fmt.Errorf("failed to write client.go file: %w", err)
-	}
-
-	// Remove old params.go if it exists from a previous generation
-	oldFile := filepath.Join(g.outputDir, "pkg", "helpers", "params.go")
-	os.Remove(oldFile)
-
-	return nil
 }
 
 // generateRequestLog creates the request_log.go file with kubectl-style verbosity logging

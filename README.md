@@ -28,7 +28,7 @@
 
 OpenCode, Codex and Claude Code discover **native tools** and **virtual tools** from the same generated server. A native handler maps one OpenAPI operation to its business HTTP request. A virtual tool runs a YAML pipeline that can call native tools, make named HTTP requests, reshape JSON with jq, run item pipelines with `foreach` and `emit`, and execute local or Relay commands. TFS delivers temporary files alongside MCP tool results.
 
-[Architecture whitepaper](docs/architecture/MCPFather-Native-Virtual-Tools-Whitepaper.md) · [中文架构白皮书](docs/architecture/MCPFather-Native-Virtual-Tools-Whitepaper_ZH.md) · [Relay sequence diagram](docs/architecture/assets/mcpfather-command-relay-flow.svg) · [Use-case verifiers](use-cases/verifiers/README.md)
+[Architecture whitepaper](docs/architecture/Virtual-Tools-Whitepaper.md) · [中文架构白皮书](docs/architecture/Virtual-Tools-Whitepaper_ZH.md) · [Relay sequence diagram](docs/architecture/assets/mcpfather-command-relay-flow.svg) · [Use-case verifiers](use-cases/verifiers/README.md)
 
 ## Quick Start
 
@@ -52,14 +52,14 @@ make
 - The server defaults to httpbin.org which echoes requests — great for quick verification:
 
 ```sh
-export MCP__UPSTREAM__DEFAULT__ENDPOINT=https://api.example.com
+export MCP__BACKENDS__DEFAULT__ENDPOINT=https://api.example.com
 
 # Optional 1: setup token from env
-export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
+export MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
 use-cases/confluence-mcp/bin/confluence-mcp -v 10 --transport http --port 8080
 
 # Optional 2: setup token from file (e.g: echo -n "YOUR_TOKEN" > /path/to/.credentials)
-export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE=/path/to/.credentials
+export MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE=/path/to/.credentials
 use-cases/confluence-mcp/bin/confluence-mcp -v 10 --transport http --port 8080
 ```
 
@@ -92,8 +92,8 @@ Invoke tools directly from the command line — no MCP agent needed. Useful for 
 
 ```sh
 # Set your upstream endpoint (required for real API calls)
-export MCP__UPSTREAM__DEFAULT__ENDPOINT=https://api.example.com
-export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
+export MCP__BACKENDS__DEFAULT__ENDPOINT=https://api.example.com
+export MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
 
 # First call: list available tools
 use-cases/confluence-mcp/bin/confluence-mcp -t cli list
@@ -220,8 +220,8 @@ server:
 | Layer | Config YAML path | Env var prefix | Role |
 |---|---|---|---|
 | **Server** | `server.auth.oidc` | `MCP__SERVER__AUTH__OIDC__*` | Validates AI agent bearer tokens (inbound) |
-| **Upstream OIDC** | `upstream.<name>.auth.oidc` | `MCP__UPSTREAM__<NAME>__AUTH__OIDC__*` | OIDC credentials scoped to a backend |
-| **Upstream Static** | `upstream.default.auth.static` | `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__*` | Server's own static token/cookie for upstream APIs |
+| **Upstream OIDC** | `backends.<name>.auth.oidc` | `MCP__BACKENDS__<NAME>__AUTH__OIDC__*` | OIDC credentials scoped to a backend |
+| **Upstream Static** | `backends.default.auth.static` | `MCP__BACKENDS__DEFAULT__AUTH__STATIC__*` | Server's own static token/cookie for upstream APIs |
 
 > The AI agent's inbound token is **never** forwarded upstream (MCP spec: Token Passthrough Prohibition).
 
@@ -237,18 +237,18 @@ server:
 
 | Variable | Description |
 |---|---|
-| `MCP__UPSTREAM__DEFAULT__ENDPOINT` | Base URL of the upstream API (default: `https://httpbin.org/anything`) |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_ID` | OIDC client ID for `upstream.default.auth.oidc` |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET` | OIDC client secret for `client_secret_basic` |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__DISCOVERY_URL` | Full OIDC discovery URL for the default backend |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__AUTH_METHOD` | Client authentication method, such as `client_secret_basic` or `private_key_jwt` |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY` | Inline RSA PEM for `private_key_jwt` (RS256) |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY_FILE` | Path to an RSA PEM file |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__SCOPES` | Optional space-separated OAuth scopes |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN` | Static web token for upstream auth |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE` | Path to a file containing the web token |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__COOKIE_TOKEN` | Cookie token for upstream session auth |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__COOKIE_TOKEN_FILE` | Path to a file containing the cookie token |
+| `MCP__BACKENDS__DEFAULT__ENDPOINT` | Base URL of the upstream API (default: `https://httpbin.org/anything`) |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_ID` | OIDC client ID for `backends.default.auth.oidc` |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_SECRET` | OIDC client secret for `client_secret_basic` |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__DISCOVERY_URL` | Full OIDC discovery URL for the default backend |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__AUTH_METHOD` | Client authentication method, such as `client_secret_basic` or `private_key_jwt` |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY` | Inline RSA PEM for `private_key_jwt` (RS256) |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY_FILE` | Path to an RSA PEM file |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__SCOPES` | Optional space-separated OAuth scopes |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN` | Static web token for upstream auth |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE` | Path to a file containing the web token |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__COOKIE_TOKEN` | Cookie token for upstream session auth |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__COOKIE_TOKEN_FILE` | Path to a file containing the cookie token |
 | ... | ... |
 
 Use `--config` (`-c`) for the main YAML and `--env-file` (`-E`) for a mounted `KEY=VALUE` file. Process environment overrides the env file, which overrides YAML. YAML values can reference `${NAME}` or use `${NAME:-default}`. Empty or unset variables use the specified default. Use snake_case configuration keys and uppercase environment names, with `__` separating nested keys.
@@ -259,7 +259,7 @@ Use `--config` (`-c`) for the main YAML and `--env-file` (`-E`) for a mounted `K
 2. **Static** checks the backend's `web_token` first, including environment overrides, then reads `web_token_file`. If both are empty it sends an empty Bearer credential and logs a warning. Set `cookie_token` or `cookie_token_file` for cookies. An OIDC-enabled backend requires its OIDC token even when a static web token is configured.
 
 ```yaml
-upstream:
+backends:
   default:
     endpoint: https://api.example.com
     auth:
@@ -268,7 +268,7 @@ upstream:
         discovery_url: https://iam.example.com/.well-known/openid-configuration
         client_id: mcpfather-client
         auth_method: private_key_jwt
-        client_private_key: ${MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY}
+        client_private_key: ${MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY}
         client_private_key_file: /path/key.pem
 ```
 
@@ -418,7 +418,7 @@ virtual_tools:
       - id: request
         kind: http
         spec:
-          upstream: default
+          backend: default
           pool: medium
           retry: standard
           method: GET
@@ -433,11 +433,63 @@ The QoS-style names communicate retry intent without promising application-level
 success. Omitted references use process-wide built-ins: pool limits `32/32/32`,
 disabled request timeout, and `max_retries: 0`.
 
+#### MCP proxy steps
+
+`kind: proxy` publishes a tool with a local name and a validated `input_schema`, then calls one configured tool on a remote MCP server. Agents discover the local tools through the gateway's `tools/list`.
+
+| Field | Purpose |
+|---|---|
+| `spec.backend` | Named `kind: upstream` backend. Its `endpoint` is the MCP URL, and its `transport` selects the connection. |
+| `spec.tool` | Optional fixed tool name. Defaults to the enclosing virtual tool's name. |
+| `spec.vars` | Upstream argument names mapped to static values or pipeline references. Omit it for a tool with no arguments. |
+| `spec.timeout` | Time budget for the direct call or for waiting for Relay. Defaults to `30s`. |
+| `spec.max_response_bytes` | Per-response HTTP body limit at MCPFather. Defaults to 1 MiB. |
+
+MCPFather applies schema defaults and rejects undeclared arguments. The public tool `clickhouse_select_columns` sets `spec.backend: clickhouse-mcp` and `spec.tool: run_query`. With `backends.clickhouse-mcp.transport: relay-bridge`, MCPFather sends `tools/call` with `params.name: clickhouse-mcp__run_query` to the Bridge. The Bridge forwards the packet, and the host Relay uses `clickhouse-mcp` to select its backend and forwards `run_query` to the configured endpoint. Set additional hop prefixes with `backends.<name>.via`. For example, `via: [relay-west]` sends `relay-west__clickhouse-mcp__run_query`.
+
+The [ClickHouse example](./pkg/generator/skills/virtual-tool-creator/resources/clickhouse-proxy-example-config.yaml) follows the PostgreSQL query layout. Use `clickhouse_select_columns` to inspect a table and `clickhouse_select_group` to count rows by `trace_id`, `version_id`, and `business_date`. Both require `database` and `table_name`. The example databases are `etl_dev` and `etl_uat`. The `clickhouse_select_group_platdev` and `clickhouse_select_top_platdev` tools fix the database to `etl_dev`. The top-rows tool accepts an enumerated `columns` list and defaults to the three grouping columns. Group and top-rows queries return 10 rows by default and accept up to 200.
+
+In mailbox mode, configure the ClickHouse endpoint and credentials in the final Relay's `relayer.backends.clickhouse-mcp`. For a direct connection, set `transport: local` or omit `transport`. For an HTTPS CONNECT tunnel, keep the upstream's HTTPS `endpoint`, select the Relay with `transport`, and set `relay_protocol: connect` on that Relay backend. Configure credentials for each connection and allow the HTTPS authorities on the Relay host. [Relay configuration](https://github.com/flowgent-labs/mcp-relay)
+
 #### Command steps
 
-`kind: command` runs a fixed executable. Use `{{.input.field}}`, `{{.step_id.field}}`, or a foreach variable in `spec.args`. Each argument remains one argv element. `mode: direct` starts the process locally. With `mode: jsonrpc2`, set `spec.upstream` to the key of a configured `upstream` entry. The server posts `vtools/cmd/exec` to that entry's exact `endpoint` using its configured credentials and matches the response by request ID. An embedded caller can omit `spec.upstream` and use `engine.RegisterCommandTransport` to supply a custom transport. `shell` describes the relay environment. The default timeout is `60s`.
+`kind: command` runs a fixed executable and requires `transport`. A local command uses the built-in `local` transport and checks rendered argv and environment variables against its permissions. A remote command selects a named Relay transport and sends MCP JSON-RPC `tools/call`. Its namespace is the command backend name, and rendered argv goes in `params.arguments`.
 
-Keep flags, subcommands and `--` static. Templates supply values only, such as `'--namespace={{.input.namespace}}'`. MCPFather validates declared inputs against `input_schema`, rejects control characters and leading dashes in rendered values, and enforces 4,096 bytes per argument and 16,384 bytes overall. Relay Server rechecks argv with its own flag allowlist and does not expand `$VAR` in arguments. Override `upstream.mcp-relay-proxy.endpoint` with `MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT`; no `default` alias is required for these command nodes.
+```yaml
+backends:
+  relay-bridge:
+    kind: relay
+    endpoint: https://relay.internal:8080/
+    tls:
+      verify: true
+  clickhouse-mcp:
+    kind: upstream
+    endpoint: https://clickhouse-mcp.internal/mcp
+    transport: relay-bridge
+  command-local:
+    kind: command
+    transport: local
+    timeout: 30s
+    permissions:
+      prefix_envs: [KUBE_, KUBECONFIG]
+      allow: ["Bash(gcloud *)", "Bash(kubectl *)"]
+      deny: ["Read(./.env)"]
+  command-remote:
+    kind: command
+    transport: relay-bridge
+    timeout: 30s
+    file_max_bytes: 134217728
+```
+
+Set `spec.backend` to the command backend name. Configure that same backend name on the Relay host for remote commands. The virtual tool's optional `namespace` controls the public name independently of the execution backend. JSON-RPC remote commands use the Relay backend's TLS and credentials. A command using HTTPS CONNECT sets its own HTTPS `endpoint` and target credentials. The Relay host still enforces its local permission policy.
+
+TLS follows the endpoint scheme and verifies HTTPS peers by default. The `tls` object supports `enabled`, `verify`, `ca_cert`, `client_cert`, `client_key`, and `server_name`. Certificate and key fields take local file paths. Local commands cannot specify `tls` or `auth`.
+
+For JSON-RPC relay, `backends.relay-bridge.auth` authenticates the Bridge connection. Configure the actual MCP upstream's credentials in the destination Relay Server's `relayer.backends`. In a direct or HTTPS CONNECT route, the upstream backend's `auth` authenticates the actual upstream. CONNECT sends the Relay credential in the proxy handshake and the target credential inside the tunnel.
+
+Credentials can come from `auth.oidc.client_secret_env` or `auth.static.web_token_env` and `cookie_token_env`. These fields name environment variables. For raw MCP JSON-RPC forwarding, set `strip_meta: false` to retain the full protocol metadata object.
+
+Keep flags, subcommands and `--` static. Templates supply values only, such as `'--namespace={{.input.namespace}}'`. MCPFather validates declared inputs against `input_schema`, rejects control characters and leading dashes in rendered values, and enforces 4,096 bytes per argument and 16,384 bytes overall. Relay Server rechecks argv with its own flag allowlist and does not expand `$VAR` in arguments. Override `backends.relay-bridge.endpoint` with `MCP__BACKENDS__RELAY_BRIDGE__ENDPOINT`.
 
 Inline output is the default and can be selected with `output_mode: inline`. It provides `exit_code`, `stdout`, and `stderr`. Each stream is capped at 1 MiB. A nonzero exit code still produces a step result. With `parse: json`, valid JSON is decoded and incomplete or invalid JSON is retained as text.
 
@@ -474,16 +526,16 @@ start_time: "2026-12-20T01:00:00Z"
 end_time: "2026-12-20T02:00:00Z"
 ```
 
-`gcp_log_download` accepts the same query inputs. Both GCP tools select `mcp-relay-proxy` through `spec.upstream`. Set `upstream.mcp-relay-proxy.endpoint` to the relay's HTTP address. To migrate an existing config, move the URL from `middleware.command_relay_endpoint` to this upstream entry and add `spec.upstream: mcp-relay-proxy` to each relay command step. On Relay Server, allow `gcloud` in `server.command.allow_commands.bash`, run it under an account with Cloud Logging read permissions, and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The signed HTTP URL can be reused within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
+`gcp_log_download` accepts the same query inputs. Both GCP tools use `backend: command-exec`, which delegates to `backends.relay-bridge`. Set that Relay backend's endpoint to its HTTP address. On Relay Server, allow `gcloud` under the `command-exec` backend's permissions, run it under an account with Cloud Logging read permissions, and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The signed HTTP URL can be reused within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
 
 #### Cloud Storage files
 
-Add the [GCS virtual-tool example](./pkg/generator/skills/virtual-tool-creator/resources/gcp-storage-example-config.yaml) to the generated server. The general tools take an exact `uri`; they do not accept wildcards or bucket-only paths.
+Add the [GCS virtual-tool example](./pkg/generator/skills/virtual-tool-creator/resources/gcp-storage-example-config.yaml) to the generated server. The general tools take separate `bucket` and `objectPath` fields and build one exact object URI internally.
 
-- `gcp_gs_cat`: Pass `{"uri":"gs://my-bucket/jobs/manifest.json"}` to read small UTF-8 JSON or text files inline. Objects over 64 KiB are rejected; use the download tool instead.
-- `gcp_gs_download`: Pass `{"uri":"gs://my-bucket/jobs/flink-job.jar"}` to get signed TFS artifact metadata. `gcloud storage cp` streams to stdout, and Relay keeps stderr out of the file. The default size limit is 128 MiB; to raise it, configure `spec.output.max_bytes` and the Relay's `server.command.file_max_bytes`. Set the Relay command and proxy timeouts to accommodate long transfers. Failed or oversized transfers do not return a download URL.
+- `gcp_gs_cat` accepts `{"bucket":"my-bucket","objectPath":"jobs/manifest.json"}` and returns up to 64 KiB of UTF-8 text inline.
+- `gcp_gs_download` accepts `{"bucket":"my-bucket","objectPath":"jobs/flink-job.jar"}` and returns signed TFS artifact metadata. `gcloud storage cp` streams to stdout, and Relay keeps stderr out of the file. The default size limit is 128 MiB. Configure `spec.output.max_bytes` and the Relay command backend's `file_max_bytes` for larger transfers. Set the Relay command and Bridge timeouts to accommodate long transfers. Failed or oversized transfers do not return a download URL.
 
-`gcp_gs_cat_etl_platdev` and `gcp_gs_download_etl_platdev` use the fixed `gs://xxx-etl-dev` bucket. Pass only `object`, for example `{"object":"jobs/deployed.json"}` or `{"object":"jobs/flink-job.jar"}`; callers cannot override the bucket. To add a variant such as UAT, use its namespace-specific tool names and set its fixed bucket in the URI-building step.
+`gcp_gs_cat_etl_platdev` and `gcp_gs_download_etl_platdev` use the fixed bucket `xxx-etl-dev`. Pass only `objectPath`, for example `{"objectPath":"jobs/deployed.json"}`. To add an environment variant, set its fixed bucket in the URI-building step.
 
 Install `gcloud` on the Relay host and use an account with object-read access on the intended buckets. The updated Relay must support `output.stream: stdout`. If you override the default `gcloud` flag policy, include `--range`, `--quiet`, and `--verbosity`. [Cloud Storage reads](https://docs.cloud.google.com/storage/docs/streaming-reads)
 
@@ -500,13 +552,18 @@ The `*_platdev` tools default to their configured target and reject overrides. R
 
 Both templates execute `gcloud alpha bq query` as a literal argv, without a shell wrapper or a separate `psql` or `bq` binary. Use a recent Cloud SDK with the `alpha` component and verify `gcloud alpha bq query --help` on the Relay host. With a custom Relay policy, allow `Bash(gcloud alpha bq query *)` and the flags `--project`, `--location`, `--format`, `--quiet`, and `--no-use-legacy-sql`. Restrict query-job, dataset, and Connection access through IAM. [gcloud query reference](https://docs.cloud.google.cn/sdk/gcloud/reference/alpha/bq/query) · [Cloud SQL federated queries](https://docs.cloud.google.com/bigquery/docs/cloud-sql-federated-queries)
 
-#### Upstream metadata on forwarded MCP calls
+#### Namespaces on forwarded MCP calls
 
-When a native tool or an HTTP pipeline step sends a JSON-RPC 2.0 `tools/call` body, MCPFather sets `params._meta.upstream` to the selected upstream configuration key and retains the other metadata fields. Generated native tools use `default`. An HTTP step with `upstream: sonarqube` sends `"_meta":{"upstream":"sonarqube"}` inside `params`. The annotation is applied to the outbound body.
+When a native tool or an HTTP pipeline step forwards a JSON-RPC 2.0 `tools/call`, MCPFather prefixes the outbound `params.name` with the selected backend key when that backend is a Relay. Generated native tools use `default`. An HTTP step with `backend: sonarqube` sends a tool name such as `sonarqube__issues`. Protocol metadata is preserved, and legacy routing and credential keys are removed from `_meta`.
+
+The examples set `settings.namespace_separator` to `"__"` (the default). Set it to `"_"` for single-underscore peers. MCPFather resolves the separator from `routing.namespace_separator`, then `settings.namespace_separator`, then the older root `namespace_separator` key. The environment overrides follow the same order, starting with `MCP__ROUTING__NAMESPACE_SEPARATOR`. Configure the same value in each Relay Server's `relayer.namespace_separator` along the route. Each hop splits at the first occurrence. Backend and virtual-tool namespace identifiers cannot contain the active delimiter or end in an underscore. Tool suffixes retain every underscore. Changing the separator changes the names advertised to clients. The [legacy fixtures](pkg/generator/skills/virtual-tool-creator/resources/legacy/) preserve the older `upstream` format for comparison and integration tests.
+
+See the [AgentGateway comparison](docs/advantages/VS-AgentGateway.md) for the separate roles of perimeter gateways and business tool pipelines.
 
 ```yaml
-upstream:
+backends:
   sonarqube:
+    kind: relay
     endpoint: https://sonarqube-mcp.example.com
 virtual_tools:
   - name: forward_sonarqube_call
@@ -519,7 +576,7 @@ virtual_tools:
       - id: sonar
         kind: http
         spec:
-          upstream: sonarqube
+          backend: sonarqube
           method: POST
           path: /mcp
           body: $input.request
@@ -531,7 +588,7 @@ virtual_tools:
 
 #### Kubernetes and Flink troubleshooting
 
-Add the example entries to `virtual_tools` in the generated server's `config.yaml` and set `upstream.mcp-relay-proxy.endpoint`. The basic and Flink command steps select that relay through `spec.upstream`. Install `kubectl` and, for the Envoy route tool, `egctl` on the relay execution host. Start Relay Server with `MCP_RELAY_COMMAND_ENV_KUBECONFIG="$HOME/.kube/config.gke.myproject_automation"` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL=1`. Relay expands each requested environment value using its execution environment and matches it against the corresponding exported command value. Generic tools accept `namespace`; `*_for_platdev` examples fix it in the pipeline. Use `k8s_basic_configmap_yaml` for the full ConfigMap and `k8s_flink_deployment_describe` for an application-mode FlinkDeployment. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
+Add the example entries to `virtual_tools` in the generated server's `config.yaml` and set `backends.relay-bridge.endpoint`. The basic and Flink command steps use `backend: command-exec`, which delegates to that Relay. Install `kubectl` and, for the Envoy route tool, `egctl` on the relay execution host. Start Relay Server with `MCP_RELAY_COMMAND_ENV_KUBECONFIG="$HOME/.kube/config.gke.myproject_automation"` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL=1`. Relay expands each requested environment value using its execution environment and matches it against the corresponding exported command value. Generic tools accept `namespace`; `*_for_platdev` examples fix it in the pipeline. Use `k8s_basic_configmap_yaml` for the full ConfigMap and `k8s_flink_deployment_describe` for an application-mode FlinkDeployment. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
 
 The DNS probe runs `nslookup` for a Service name or reads `/etc/resolv.conf` from the configured diagnostics Pod. Set the allowed probe namespace, Pod, container and cluster domain in the recipe, and scope the probe credential to the intended Pod and `pods/exec`. The Envoy route tool takes its own `namespace` and `pod` and uses `egctl` to port-forward to the configured proxy's admin endpoint. [Kubernetes DNS diagnostics](https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/) · [Envoy Gateway egctl](https://gateway.envoyproxy.io/docs/tasks/operations/egctl/)
 
@@ -555,9 +612,9 @@ Flink job tools support only application-mode `FlinkDeployment` resources (`spec
       "command": ["bash", "-c", "/path/to/confluence-mcp"],
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       },
       "enabled": true
     }
@@ -576,9 +633,9 @@ Flink job tools support only application-mode `FlinkDeployment` resources (`spec
       "command": "/path/to/confluence-mcp",
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -592,7 +649,7 @@ Flink job tools support only application-mode `FlinkDeployment` resources (`spec
 ```toml
 [mcp_servers.confluence-mcp]
 url = "http://localhost:8080/mcp"
-web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
+web_token_env_var = "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```
 
 ### Cursor
@@ -606,9 +663,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
       "command": "/path/to/confluence-mcp",
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -625,9 +682,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
     "confluence-mcp": {
       "type": "remote",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -644,9 +701,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
     "confluence-mcp": {
       "url": "http://localhost:8080/mcp",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -660,7 +717,7 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```toml
 [mcp_servers.confluence-mcp]
 url = "http://localhost:8080/mcp"
-web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
+web_token_env_var = "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```
 
 ### Cursor (Remote)
@@ -673,9 +730,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
     "confluence-mcp": {
       "url": "http://localhost:8080/mcp",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -696,8 +753,8 @@ cp config.yaml ~/.my-mcp-server/config.yaml
 docker run -d --name my-mcp-server \
     --restart unless-stopped \
     -e HOME=/home/mcp \
-    -e MCP__UPSTREAM__DEFAULT__ENDPOINT="https://api.example.com" \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN="your-token" \
+    -e MCP__BACKENDS__DEFAULT__ENDPOINT="https://api.example.com" \
+    -e MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN="your-token" \
     -v ~/.my-mcp-server:/home/mcp/.my-mcp-server \
     -p 8080:8080 -p 9991:9991 \
     ghcr.io/<YOUR_ORG>/my-mcp-server:v1.0.0
@@ -720,7 +777,7 @@ helm upgrade --install --namespace default \
   my-mcp-server ./deploy/helm \
   --set image.repository=ghcr.io/<YOUR_ORG>/my-mcp-server \
   --set image.tag=v1.0.0 \
-  --set mcp_config.upstream.default.endpoint=https://api.example.com
+  --set mcp_config.backends.default.endpoint=https://api.example.com
 ```
 
 Run `secret-setup.sh` before Helm installation. For `gcp`, `aws`, `azure`, `alicloud`, or `vault`, save the script's non-secret Helm output as `credentials-values.yaml`. Pass it directly to Helm with `-f`, or use the generated Makefile:
@@ -731,7 +788,7 @@ make deploy HELM_NAMESPACE=default HELM_VALUES=values.prod.yaml HELM_SECRET_VALU
 
 `HELM_VALUES` supplies the chart overrides and `HELM_SECRET_VALUES` supplies the bootstrap-generated provider settings. For Kubernetes, apply the Secret manifest as shown above and omit `HELM_SECRET_VALUES`. The Makefile is a convenience target that builds the image locally and calls Helm. Use Helm directly for an existing image. Configure the selected provider's CSI driver or Vault Agent Injector and its read identity first. The application reads the mounted `/var/secret/<mcp-server-name>.secret.env` via `--env-file`.
 
-Configure Helm OIDC under `mcp_config.upstream.<name>.auth.oidc` using the same fields and defaults as `config.yaml`. Use `client_secret_basic` (default) or `private_key_jwt`. Put credentials in the bundle with the backend's `MCP__UPSTREAM__<NAME>__AUTH__OIDC__*` prefix. Use a quoted PEM with `\n` escapes or set `client_private_key_file` to a mounted PEM. For AWS cross-account replication, supply a precreated replica ARN in the primary region in addition to the role and restriction you want.
+Configure Helm OIDC under `mcp_config.backends.<name>.auth.oidc` using the same fields and defaults as `config.yaml`. Use `client_secret_basic` (default) or `private_key_jwt`. Put credentials in the bundle with the backend's `MCP__BACKENDS__<NAME>__AUTH__OIDC__*` prefix. Use a quoted PEM with `\n` escapes or set `client_private_key_file` to a mounted PEM. For AWS cross-account replication, supply a precreated replica ARN in the primary region in addition to the role and restriction you want.
 
 For Azure, set `secret.azure.clientId` or the service account's `azure.workload.identity/client-id` annotation. For Alibaba Cloud, configure cross-region synchronization on the KMS instances first. When replica options are supplied, the script verifies that the newly published version reached those replicas.
 

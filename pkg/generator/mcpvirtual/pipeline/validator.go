@@ -7,6 +7,10 @@ import (
 
 // Validate checks a list of step configs for structural correctness.
 func Validate(steps []StepConfig) error {
+	return ValidateWithNamespaceSeparator(steps, DefaultNamespaceSeparator)
+}
+
+func ValidateWithNamespaceSeparator(steps []StepConfig, separator NamespaceSeparator) error {
 	ids := make(map[string]bool)
 
 	for i, step := range steps {
@@ -18,14 +22,14 @@ func Validate(steps []StepConfig) error {
 		}
 		ids[step.ID] = true
 
-		if err := validateStep(step); err != nil {
+		if err := validateStep(step, separator); err != nil {
 			return fmt.Errorf("Step %q: %w", step.ID, err)
 		}
 	}
 	return nil
 }
 
-func validateStep(step StepConfig) error {
+func validateStep(step StepConfig, separator NamespaceSeparator) error {
 	switch step.Kind {
 	case "call":
 		if step.Spec.Tool == "" {
@@ -35,8 +39,11 @@ func validateStep(step StepConfig) error {
 			return fmt.Errorf("Kind 'call' requires spec.args")
 		}
 	case "http":
-		if step.Spec.Upstream == "" {
-			return fmt.Errorf("Kind 'http' requires spec.upstream")
+		if step.Spec.Backend != "" && step.Spec.Upstream != "" {
+			return fmt.Errorf("http spec.backend cannot be combined with legacy spec.upstream")
+		}
+		if !separator.ValidNamespace(step.Spec.BackendName()) {
+			return fmt.Errorf("http spec.backend must be a fixed backend name")
 		}
 		if step.Spec.Method == "" {
 			return fmt.Errorf("Kind 'http' requires spec.method")
@@ -45,7 +52,19 @@ func validateStep(step StepConfig) error {
 			return fmt.Errorf("Kind 'http' requires spec.path")
 		}
 	case "command":
-		_, _, err := step.Spec.Command.Normalize()
+		spec, _, err := step.Spec.Command.Normalize()
+		if err != nil {
+			return err
+		}
+		for _, name := range append([]string{spec.Upstream, spec.Transport, spec.Backend, spec.RouteNamespace}, spec.Via...) {
+			if name != "" {
+				if err := separator.ValidateNamespace(name); err != nil {
+					return err
+				}
+			}
+		}
+	case "proxy":
+		_, _, err := step.Spec.ProxyLimits(separator)
 		return err
 	case "jq":
 		if step.Spec.Expr == "" {
@@ -61,7 +80,7 @@ func validateStep(step StepConfig) error {
 		if len(step.Spec.Pipeline) == 0 {
 			return fmt.Errorf("Kind 'foreach' requires spec.pipeline with at least one step")
 		}
-		if err := validateForeachPipeline(step.Spec.Pipeline); err != nil {
+		if err := validateForeachPipeline(step.Spec.Pipeline, separator); err != nil {
 			return fmt.Errorf("foreach.pipeline: %w", err)
 		}
 	case "return":
@@ -76,7 +95,7 @@ func validateStep(step StepConfig) error {
 
 // validateForeachPipeline validates a foreach sub-pipeline.
 // It must contain at least one emit step and must end with emit.
-func validateForeachPipeline(steps []StepConfig) error {
+func validateForeachPipeline(steps []StepConfig, separator NamespaceSeparator) error {
 	ids := make(map[string]bool)
 	hasEmit := false
 
@@ -100,7 +119,7 @@ func validateForeachPipeline(steps []StepConfig) error {
 			return fmt.Errorf("Step %q: nested foreach is not supported", s.ID)
 		}
 		// Recurse to validate other step kinds
-		if err := validateStep(s); err != nil {
+		if err := validateStep(s, separator); err != nil {
 			return fmt.Errorf("Step %q: %w", s.ID, err)
 		}
 	}
@@ -198,7 +217,6 @@ func extractRefs(step StepConfig) []string {
 	}
 
 	// Extract from http step fields
-	refs = append(refs, extractDollarRefs(step.Spec.Upstream)...)
 	refs = append(refs, extractDollarRefs(step.Spec.Method)...)
 	refs = append(refs, extractDollarRefs(step.Spec.Path)...)
 	for _, v := range step.Spec.Query {

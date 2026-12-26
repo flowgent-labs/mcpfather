@@ -51,6 +51,10 @@ func validateOIDCURL(raw string) error {
 }
 
 func discoverOIDC(ctx context.Context, discoveryURL string) (oidcDiscovery, error) {
+	return discoverOIDCWithClient(ctx, oidcHTTPClient, discoveryURL)
+}
+
+func discoverOIDCWithClient(ctx context.Context, client *http.Client, discoveryURL string) (oidcDiscovery, error) {
 	var doc oidcDiscovery
 	if err := validateOIDCURL(discoveryURL); err != nil {
 		return doc, fmt.Errorf("discovery_url: %w", err)
@@ -59,17 +63,29 @@ func discoverOIDC(ctx context.Context, discoveryURL string) (oidcDiscovery, erro
 	if err != nil {
 		return doc, err
 	}
-	if err := readOIDCResponse(req, &doc); err != nil {
+	if err := readOIDCResponse(client, req, &doc); err != nil {
 		return doc, err
 	}
-	if doc.Issuer == "" || strings.ContainsAny(doc.Issuer, "?#") || strings.TrimSuffix(doc.Issuer, "/")+discoveryPath != discoveryURL {
+	if !discoveryMatchesIssuer(discoveryURL, doc.Issuer) {
 		return doc, fmt.Errorf("discovery issuer does not match discovery_url")
 	}
 	return doc, nil
 }
 
-func readOIDCResponse(req *http.Request, result any) error {
-	resp, err := oidcHTTPClient.Do(req)
+func discoveryMatchesIssuer(discoveryURL, issuer string) bool {
+	if validateOIDCURL(issuer) != nil || strings.ContainsAny(issuer, "?#") {
+		return false
+	}
+	if strings.TrimSuffix(issuer, "/")+discoveryPath == discoveryURL {
+		return true
+	}
+	u, _ := url.Parse(issuer)
+	// RFC 8414 inserts the well-known path before the issuer's path.
+	return u.Scheme+"://"+u.Host+"/.well-known/oauth-authorization-server"+strings.TrimSuffix(u.EscapedPath(), "/") == discoveryURL
+}
+
+func readOIDCResponse(client *http.Client, req *http.Request, result any) error {
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -100,14 +116,14 @@ func InitOIDC(upstreams map[string]UpstreamEntryConfig) {
 	}
 }
 
-func (m *oidcManager) accessToken(ctx context.Context) (string, error) {
+func (m *oidcManager) accessToken(ctx context.Context, client *http.Client) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if time.Now().Before(m.expiresAt) {
 		return m.token, nil
 	}
 	if m.discovery.TokenEndpoint == "" {
-		doc, err := discoverOIDC(ctx, m.cfg.DiscoveryURL)
+		doc, err := discoverOIDCWithClient(ctx, client, m.cfg.DiscoveryURL)
 		if err != nil {
 			return "", fmt.Errorf("OIDC discovery: %w", err)
 		}
@@ -120,6 +136,12 @@ func (m *oidcManager) accessToken(ctx context.Context) (string, error) {
 	form := url.Values{"grant_type": {"client_credentials"}}
 	if m.cfg.Scopes != "" {
 		form.Set("scope", m.cfg.Scopes)
+	}
+	if m.cfg.Resource != "" {
+		if err := validateOIDCURL(m.cfg.Resource); err != nil {
+			return "", fmt.Errorf("OIDC resource: %w", err)
+		}
+		form.Set("resource", m.cfg.Resource)
 	}
 	basicSecret, err := m.setClientAuthentication(form)
 	if err != nil {
@@ -140,7 +162,7 @@ func (m *oidcManager) accessToken(ctx context.Context) (string, error) {
 		ExpiresIn   *int64 `json:"expires_in"`
 	}
 	requestedAt := time.Now()
-	if err := readOIDCResponse(req, &response); err != nil {
+	if err := readOIDCResponse(client, req, &response); err != nil {
 		return "", fmt.Errorf("request upstream access token: %w", err)
 	}
 	if response.AccessToken == "" || strings.ContainsAny(response.AccessToken, " \t\r\n") || !strings.EqualFold(response.TokenType, "Bearer") {
@@ -165,6 +187,12 @@ func (m *oidcManager) setClientAuthentication(form url.Values) (string, error) {
 	switch m.cfg.AuthMethod {
 	case "", "client_secret_basic":
 		secret := m.cfg.ClientSecret
+		if secret == "" && m.cfg.ClientSecretEnv != "" {
+			secret = os.Getenv(m.cfg.ClientSecretEnv)
+			if secret == "" {
+				return "", fmt.Errorf("OIDC client secret environment variable %q is empty", m.cfg.ClientSecretEnv)
+			}
+		}
 		if secret == "" && m.cfg.ClientSecretFile != "" {
 			data, err := os.ReadFile(m.cfg.ClientSecretFile)
 			if err != nil {

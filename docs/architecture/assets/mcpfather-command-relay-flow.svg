@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1360" height="685" viewBox="0 0 1360 685" role="img" aria-labelledby="title desc">
   <title id="title">MCPFather remote command and file delivery</title>
-  <desc id="desc">A numbered sequence showing the agent, generated MCP Server, sandbox Relay Proxy, and host Relay Server. The MCP Server renders argv, sends JSON-RPC, copies any returned artifact into TFS, and returns its download URL.</desc>
+  <desc id="desc">A numbered sequence showing the agent, generated MCP Server, sandbox Relay Bridge, and host Relay Server. The MCP Server renders argv, sends JSON-RPC, copies any returned artifact into TFS, and returns its download URL.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
       <path d="M0 0L10 5L0 10Z" fill="#3b566a"/>
@@ -30,7 +30,7 @@
   <text x="361" y="128" class="heading">Generated MCP Server</text>
   <text x="361" y="151" class="body">Command node and TFS</text>
   <rect x="705" y="100" width="253" height="68" rx="10" class="box" fill="#fff1db" stroke="#c0a16b"/>
-  <text x="724" y="128" class="heading">MCP Relay Proxy</text>
+  <text x="724" y="128" class="heading">MCP Relay Bridge</text>
   <text x="724" y="151" class="body">Sandbox / VM</text>
   <rect x="1041" y="100" width="280" height="68" rx="10" class="box" fill="#fff1db" stroke="#c0a16b"/>
   <text x="1060" y="128" class="heading">MCP Relay Server</text>
@@ -44,7 +44,7 @@
 
   <path class="message" d="M484 281H831"/>
   <circle class="badge" cx="509" cy="264" r="12"/><text class="number" x="509" y="264">2</text>
-  <text x="530" y="269" class="body">POST vtools/cmd/exec with rendered argv</text>
+  <text x="530" y="269" class="body">POST tools/call with namespaced name</text>
 
   <path class="message" d="M831 342H1181"/>
   <circle class="badge" cx="856" cy="325" r="12"/><text class="number" x="856" y="325">3</text>
