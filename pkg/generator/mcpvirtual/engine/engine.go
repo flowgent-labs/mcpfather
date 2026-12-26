@@ -154,7 +154,7 @@ func validateProxyUpstreams(steps []pipeline.StepConfig, client pipeline.ProxyCl
 			if _, err := step.Spec.ProxyTool(name); err != nil {
 				return fmt.Errorf("Step %q: %w", step.ID, err)
 			}
-			if err := client.ValidateProxyUpstream(step.Spec.ProxyBackend(), step.Spec.RelayBackend(), step.Spec.Via); err != nil {
+			if err := client.ValidateProxyUpstream(step.Spec.BackendName(), step.Spec.RelayBackend(), step.Spec.Via); err != nil {
 				return fmt.Errorf("Step %q: %w", step.ID, err)
 			}
 		case "foreach":

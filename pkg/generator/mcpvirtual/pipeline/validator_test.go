@@ -190,18 +190,27 @@ func TestValidate_ForeachNoReturn(t *testing.T) {
 	}
 }
 
-func TestValidate_HTTPMissingUpstream(t *testing.T) {
+func TestValidate_HTTPMissingBackend(t *testing.T) {
 	steps := []StepConfig{
 		{ID: "step1", Kind: "http", Spec: StepSpec{Method: "GET", Path: "/api"}},
 	}
 	if err := Validate(steps); err == nil {
-		t.Fatal("expected error for http without upstream")
+		t.Fatal("expected error for http without backend")
+	}
+}
+
+func TestValidate_HTTPRejectsMixedBackendSelectors(t *testing.T) {
+	steps := []StepConfig{
+		{ID: "request", Kind: "http", Spec: StepSpec{Backend: "iq", Upstream: "legacy", Method: "GET", Path: "/api"}},
+	}
+	if err := Validate(steps); err == nil {
+		t.Fatal("accepted both the canonical and legacy backend selectors")
 	}
 }
 
 func TestValidate_HTTPMissingMethod(t *testing.T) {
 	steps := []StepConfig{
-		{ID: "step1", Kind: "http", Spec: StepSpec{Upstream: "iq", Path: "/api"}},
+		{ID: "step1", Kind: "http", Spec: StepSpec{Backend: "iq", Path: "/api"}},
 	}
 	if err := Validate(steps); err == nil {
 		t.Fatal("expected error for http without method")
@@ -210,7 +219,7 @@ func TestValidate_HTTPMissingMethod(t *testing.T) {
 
 func TestValidate_HTTPMissingPath(t *testing.T) {
 	steps := []StepConfig{
-		{ID: "step1", Kind: "http", Spec: StepSpec{Upstream: "iq", Method: "GET"}},
+		{ID: "step1", Kind: "http", Spec: StepSpec{Backend: "iq", Method: "GET"}},
 	}
 	if err := Validate(steps); err == nil {
 		t.Fatal("expected error for http without path")
@@ -219,7 +228,7 @@ func TestValidate_HTTPMissingPath(t *testing.T) {
 
 func TestValidate_HTTPValid(t *testing.T) {
 	steps := []StepConfig{
-		{ID: "fetch", Kind: "http", Spec: StepSpec{Upstream: "iq", Method: "GET", Path: "/api/v2/components"}},
+		{ID: "fetch", Kind: "http", Spec: StepSpec{Backend: "iq", Method: "GET", Path: "/api/v2/components"}},
 		{ID: "done", Kind: "return", Spec: StepSpec{From: "$fetch"}},
 	}
 	if err := Validate(steps); err != nil {
@@ -243,7 +252,7 @@ func TestValidateHTTPMiddleware_ForeachReference(t *testing.T) {
 	validator := &stubHTTPMiddlewareValidator{}
 	steps := []StepConfig{{ID: "items", Kind: "foreach", Spec: StepSpec{
 		In: "$input.items", As: "item", Pipeline: []StepConfig{
-			{ID: "fetch", Kind: "http", Spec: StepSpec{Upstream: "iq", Pool: "iq-pool", Retry: "iq-read", Method: "POST", Path: "/api"}},
+			{ID: "fetch", Kind: "http", Spec: StepSpec{Backend: "iq", Pool: "iq-pool", Retry: "iq-read", Method: "POST", Path: "/api"}},
 			{ID: "emit", Kind: "emit", Spec: StepSpec{From: "$fetch"}},
 		},
 	}}}

@@ -7,7 +7,7 @@
 # Architecture:
 #   Nexus Repository API  — ListSearch (native MCP tool, "call" step)
 #   Sonatype IQ Firewall   — POST /api/v2/firewall/components/{rmId}/{repoId}/evaluate
-#                            via "http" step (upstream: sonatypeiq)
+#                            via "http" step (backend: sonatypeiq)
 #   Nexus ≠ IQ: Nexus API has no firewall/quarantine fields. That data lives
 #   only in IQ, so a cross-service pipeline is required.
 #
@@ -359,7 +359,7 @@ virtual_tools:
       - id: iqEval
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: $iqPath
           parse: json
@@ -526,7 +526,7 @@ virtual_tools:
       - id: search2
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $searchPage2Path
           parse: json
@@ -546,7 +546,7 @@ virtual_tools:
       - id: search3
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $searchPage3Path
           parse: json
@@ -566,7 +566,7 @@ virtual_tools:
       - id: search4
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: $searchPage4Path
           parse: json
@@ -637,7 +637,7 @@ virtual_tools:
             - id: asset
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: POST
                 path: /service/extdirect
                 parse: json

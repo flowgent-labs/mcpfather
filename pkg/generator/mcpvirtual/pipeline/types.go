@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"regexp"
 )
@@ -27,18 +28,20 @@ type StepSpec struct {
 	Parse string                 `yaml:"parse,omitempty"` // "json" to parse response, empty for raw
 	Args  map[string]interface{} `yaml:"args,omitempty"`
 
-	// http — call an external HTTP API on a named backend upstream
-	Upstream string                 `yaml:"upstream,omitempty"`
-	Pool     string                 `yaml:"pool,omitempty"`    // named middleware.http_client_pool policy
-	Retry    string                 `yaml:"retry,omitempty"`   // named middleware.retry policy
-	Method   string                 `yaml:"method,omitempty"`  // GET, POST, PUT, DELETE
-	Path     string                 `yaml:"path,omitempty"`    // e.g. /api/v2/components
-	Query    map[string]interface{} `yaml:"query,omitempty"`   // query params with $ref resolution
-	Headers  map[string]interface{} `yaml:"headers,omitempty"` // extra headers with $ref resolution
-	Body     interface{}            `yaml:"body,omitempty"`    // request body with $ref resolution
+	// Shared backend selection for HTTP and proxy steps.
+	Backend  string `yaml:"backend,omitempty"`
+	Upstream string `yaml:"upstream,omitempty"` // Legacy alias.
+
+	// http — call an external HTTP API on a named backend
+	Pool    string                 `yaml:"pool,omitempty"`    // named middleware.http_client_pool policy
+	Retry   string                 `yaml:"retry,omitempty"`   // named middleware.retry policy
+	Method  string                 `yaml:"method,omitempty"`  // GET, POST, PUT, DELETE
+	Path    string                 `yaml:"path,omitempty"`    // e.g. /api/v2/components
+	Query   map[string]interface{} `yaml:"query,omitempty"`   // query params with $ref resolution
+	Headers map[string]interface{} `yaml:"headers,omitempty"` // extra headers with $ref resolution
+	Body    interface{}            `yaml:"body,omitempty"`    // request body with $ref resolution
 
 	// proxy — also uses tool and vars
-	Backend          string   `yaml:"backend,omitempty"`
 	Relay            string   `yaml:"relay,omitempty"`
 	Transport        string   `yaml:"transport,omitempty"`
 	Via              []string `yaml:"via,omitempty"`
@@ -57,6 +60,10 @@ type StepSpec struct {
 	PreserveOrder bool         `yaml:"preserveOrder,omitempty"`
 	OnMissing     string       `yaml:"onMissing,omitempty"` // "skip" to return [] when in path is unresolvable, "error" (default)
 	Pipeline      []StepConfig `yaml:"pipeline,omitempty"`
+}
+
+func (s StepSpec) BackendName() string {
+	return cmp.Or(s.Backend, s.Upstream)
 }
 
 // RequireConfig defines post-execution validation on a step's result.

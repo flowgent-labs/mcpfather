@@ -25,8 +25,8 @@ make build-with-otel-http   # OTLP HTTP/protobuf exporter
 
 ```sh
 # Configure your upstream API
-export MCP__UPSTREAM__DEFAULT__ENDPOINT=https://api.example.com
-export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
+export MCP__BACKENDS__DEFAULT__ENDPOINT=https://api.example.com
+export MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
 
 ./bin/{{ .ServiceName }} --transport http --port 8080 &
 ```
@@ -111,8 +111,8 @@ Auth is split into two independent layers — neither shares credentials with th
 | Layer | Config YAML path | Env var prefix | Role |
 |---|---|---|---|
 | **Server** | `server.auth.oidc` | `MCP__SERVER__AUTH__OIDC__*` | Validates AI agent bearer tokens (inbound) |
-| **Upstream OIDC** | `upstream.<name>.auth.oidc` | `MCP__UPSTREAM__<NAME>__AUTH__OIDC__*` | OIDC credentials scoped to a backend |
-| **Upstream Static** | `upstream.default.auth.static` | `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__*` | Server's own static token/cookie for upstream APIs |
+| **Upstream OIDC** | `backends.<name>.auth.oidc` | `MCP__BACKENDS__<NAME>__AUTH__OIDC__*` | OIDC credentials scoped to a backend |
+| **Upstream Static** | `backends.default.auth.static` | `MCP__BACKENDS__DEFAULT__AUTH__STATIC__*` | Server's own static token/cookie for upstream APIs |
 
 **Server (inbound)** — validates bearer tokens presented by AI agents (MCP clients).
 Only applies to `--transport http`; stdio has no network boundary. Standard OIDC JWT
@@ -121,7 +121,7 @@ bearer validation per RFC 9728 / MCP Authorization spec.
 **Upstream (outbound)** — credentials the MCP server uses to call upstream APIs.
 
 1. **OIDC** requires a valid `client_credentials` access token before forwarding a request.
-2. **Static** uses `upstream.default.auth.static.web_token` or `web_token_file` for Bearer or Basic authentication, and `cookie_token` or `cookie_token_file` for Cookie authentication. An OIDC-enabled backend requires its OIDC token even when a static web token is configured.
+2. **Static** uses `backends.default.auth.static.web_token` or `web_token_file` for Bearer or Basic authentication, and `cookie_token` or `cookie_token_file` for Cookie authentication. An OIDC-enabled backend requires its OIDC token even when a static web token is configured.
 
 Set the backend's `auth.oidc.auth_method` to `client_secret_basic` (default) or `private_key_jwt`. For `private_key_jwt`, the server uses `client_private_key` first, including an environment-provided value. If it is empty, the server reads `client_private_key_file`. If both are missing, the request fails before forwarding. Register the RSA public key with the provider. The server signs with RS256 and uses `private_key_id` as `kid` when supplied. Helm uses the same backend layout under `mcp_config.backends.<name>.auth.oidc`.
 
@@ -173,7 +173,7 @@ logging:
 # Credentials the server uses to call upstream APIs.
 # The two auth layers are independent — the inbound token is never reused outbound
 # (see MCP Authorization spec: Token Passthrough Prohibition).
-upstream:
+backends:
   default:
     endpoint: https://api.example.com
     enable_mcp_session_forward: true
@@ -183,10 +183,10 @@ upstream:
         discovery_url: https://idp.example.com/realms/myrealm/.well-known/openid-configuration
         client_id: my-client
         auth_method: client_secret_basic
-        # Supply client_secret via MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET.
+        # Supply client_secret via MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_SECRET.
       # Static credentials for legacy / simple APIs
       static:
-        web_token: "${MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN}"   # or set cookie_token
+        web_token: "${MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN}"   # or set cookie_token
 
 # Reusable policies selected by HTTP-node `spec.pool` and `spec.retry`.
 # Omitted references use pool limits 32/32/32, request_timeout 0s, and 0 retries.
@@ -229,7 +229,7 @@ native_tools:
     # excludes: [Tool3]                   # hide noisy tools
 ```
 
-All values can be set via `MCP__`-prefixed environment variables (e.g. `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_ID`).
+All values can be set via `MCP__`-prefixed environment variables (e.g. `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_ID`).
 
 ## Management — Metrics, Tracing, Pprof
 
@@ -322,9 +322,9 @@ A `proxy` step calls a named MCP backend using `spec.backend`. Set its HTTP(S) `
       "command": ["bash", "-c", "/path/to/{{ .ServiceName }}"],
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       },
       "enabled": true
     }
@@ -343,9 +343,9 @@ A `proxy` step calls a named MCP backend using `spec.backend`. Set its HTTP(S) `
       "command": "/path/to/{{ .ServiceName }}",
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -359,7 +359,7 @@ A `proxy` step calls a named MCP backend using `spec.backend`. Set its HTTP(S) `
 ```toml
 [mcp_servers.{{ .ServiceName }}]
 url = "http://localhost:8080/mcp"
-web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
+web_token_env_var = "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```
 
 ### Cursor
@@ -373,9 +373,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
       "command": "/path/to/{{ .ServiceName }}",
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -393,9 +393,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
       "type": "remote",
       "url": "http://localhost:8080/mcp",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -412,9 +412,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
     "{{ .ServiceName }}": {
       "url": "http://localhost:8080/mcp",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -428,7 +428,7 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```toml
 [mcp_servers.{{ .ServiceName }}]
 url = "http://localhost:8080/mcp"
-web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
+web_token_env_var = "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```
 
 ### Cursor (Remote)
@@ -475,8 +475,8 @@ Use `--config` (`-c`) for the main YAML and `--env-file` (`-E`) for a `KEY=VALUE
 ```sh
   docker run -d --name {{ .ServiceName }} \
     -p 8080:8080 -p 9991:9991 \
-    -e MCP__UPSTREAM__DEFAULT__ENDPOINT="https://api.example.com" \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN="YOUR_WEB_TOKEN" \
+    -e MCP__BACKENDS__DEFAULT__ENDPOINT="https://api.example.com" \
+    -e MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN="YOUR_WEB_TOKEN" \
     -v ~/.{{ .ServiceName }}:/home/mcp/.{{ .ServiceName }} \
     ghcr.io/<YOUR_ORG>/{{ .ServiceName }}:latest \
     --transport http --port 8080
@@ -487,12 +487,12 @@ Use `--config` (`-c`) for the main YAML and `--env-file` (`-E`) for a `KEY=VALUE
 ```sh
   docker run -d --name {{ .ServiceName }} \
     -p 8080:8080 -p 9991:9991 \
-    -e MCP__UPSTREAM__DEFAULT__ENDPOINT="https://api.example.com" \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__ENABLED=true \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__DISCOVERY_URL="https://idp.example.com/realms/myrealm/.well-known/openid-configuration" \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_ID="my-client" \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__AUTH_METHOD=client_secret_basic \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET="YOUR_CLIENT_SECRET" \
+    -e MCP__BACKENDS__DEFAULT__ENDPOINT="https://api.example.com" \
+    -e MCP__BACKENDS__DEFAULT__AUTH__OIDC__ENABLED=true \
+    -e MCP__BACKENDS__DEFAULT__AUTH__OIDC__DISCOVERY_URL="https://idp.example.com/realms/myrealm/.well-known/openid-configuration" \
+    -e MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_ID="my-client" \
+    -e MCP__BACKENDS__DEFAULT__AUTH__OIDC__AUTH_METHOD=client_secret_basic \
+    -e MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_SECRET="YOUR_CLIENT_SECRET" \
     -v ~/.{{ .ServiceName }}:/home/mcp/.{{ .ServiceName }} \
     ghcr.io/<YOUR_ORG>/{{ .ServiceName }}:latest \
     --transport http --port 8080

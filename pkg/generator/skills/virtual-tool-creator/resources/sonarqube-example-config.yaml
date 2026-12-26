@@ -204,7 +204,7 @@ virtual_tools:
       - id: issueSeed
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/issues/search
           parse: json
@@ -241,7 +241,7 @@ virtual_tools:
             - id: issuePage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/issues/search
                 parse: json
@@ -273,7 +273,7 @@ virtual_tools:
       - id: coverageSeed
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/measures/component_tree
           parse: json
@@ -309,7 +309,7 @@ virtual_tools:
             - id: coveragePage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/measures/component_tree
                 parse: json
@@ -367,7 +367,7 @@ virtual_tools:
       - id: duplicateSeed
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /api/measures/component_tree
           parse: json
@@ -403,7 +403,7 @@ virtual_tools:
             - id: duplicatePage
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/measures/component_tree
                 parse: json
@@ -469,7 +469,7 @@ virtual_tools:
             - id: sourceLines
               kind: http
               spec:
-                upstream: default
+                backend: default
                 method: GET
                 path: /api/sources/lines
                 parse: json

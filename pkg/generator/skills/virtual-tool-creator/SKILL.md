@@ -109,7 +109,7 @@ The first path segment after `$` resolves to:
 - Add `parse: json` to a `call` step to unmarshal upstream JSON responses automatically
 - Without `parse: json`, the response body is kept as a raw text string
 - Parsed JSON enables dot-path access: `$stepId.field.subfield`
-- HTTP steps return `{body, headers}`. Read payload fields through `$stepId.body` and response headers through `$stepId.headers`; single-value headers are strings and multi-value headers are arrays (for example, `$csrfBootstrap.headers.Set-Cookie`).
+- HTTP steps select a named entry in `backends` with `spec.backend` and return `{body, headers}`. Read payload fields through `$stepId.body` and response headers through `$stepId.headers`. Single-value headers are strings and multi-value headers are arrays (for example, `$csrfBootstrap.headers.Set-Cookie`).
 - Command steps use a fixed executable and one string per argv element. Set `spec.backend` to a named command backend with `transport: local` or a named Relay transport. The file Bridge address can be set with `MCP__BACKENDS__RELAY_BRIDGE__ENDPOINT`. With `output_mode: file`, use `$stepId.artifact.url` for the TFS download address. Configurations with `output.workdir` expose `$stepId.artifact.local_path` and, when delegated to Relay, `$stepId.stdout`.
 
 ### 5. Command Argument Safety

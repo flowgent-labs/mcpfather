@@ -17,10 +17,6 @@ const (
 
 var proxyToolName = regexp.MustCompile(ProxyToolNamePattern)
 
-func (s StepSpec) ProxyBackend() string {
-	return cmp.Or(s.Backend, s.Upstream)
-}
-
 func (s StepSpec) ProxyTool(fallback string) (string, error) {
 	tool := cmp.Or(s.Tool, fallback)
 	if !proxyToolName.MatchString(tool) {
@@ -59,7 +55,7 @@ func ValidateRelayHops(transport string, via []string, separator NamespaceSepara
 
 // ProxyLimits validates a proxy step's fixed route and returns its effective limits.
 func (s StepSpec) ProxyLimits(separator NamespaceSeparator) (time.Duration, int64, error) {
-	if !separator.ValidNamespace(s.ProxyBackend()) {
+	if !separator.ValidNamespace(s.BackendName()) {
 		return 0, 0, fmt.Errorf("proxy spec.backend must be a fixed backend name")
 	}
 	if s.Backend != "" && (s.Upstream != "" || s.Relay != "" || s.Transport != "" || len(s.Via) != 0) {

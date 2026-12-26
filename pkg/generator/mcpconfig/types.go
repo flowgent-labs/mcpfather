@@ -25,7 +25,7 @@ type Config struct {
 	Middleware         MiddlewareConfig               `yaml:"middleware"`
 	Routing            RoutingConfig                  `yaml:"routing"`
 	Backends           map[string]UpstreamEntryConfig `yaml:"backends"`
-	Upstream           map[string]UpstreamEntryConfig `yaml:"upstream"`
+	Upstream           map[string]UpstreamEntryConfig `yaml:"upstream,omitempty" schema:"deprecated"` // Legacy alias.
 	Tools              NativeToolsConfig              `yaml:"native_tools"`
 	VirtualTools       []VirtualToolPipelineConfig    `yaml:"virtual_tools"`
 	Settings           RoutingConfig                  `yaml:"settings,omitempty" schema:"deprecated"` // Legacy alias.

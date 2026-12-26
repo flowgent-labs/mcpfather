@@ -3908,7 +3908,7 @@ virtual_tools:
       - id: bootstrap
         kind: http
         spec:
-          upstream: iq
+          backend: iq
           pool: iq-pool
           retry: iq-read
           method: GET
@@ -3919,6 +3919,7 @@ virtual_tools:
           from: $bootstrap.headers.Set-Cookie
 `
 	validateDSLConfig(t, configYAML, true)
+	validateDSLConfig(t, strings.Replace(configYAML, "backend: iq", "upstream: iq", 1), false)
 
 	schema := dslschema.Generate()
 	defs, ok := schema["$defs"].(schemagen.Schema)
@@ -4085,6 +4086,10 @@ func TestDSLSchema_ShippedVirtualToolConfigs(t *testing.T) {
 						spec := step.Spec
 						if spec.Backend == "" || spec.Upstream != "" || spec.Relay != "" || spec.Transport != "" || len(spec.Via) != 0 {
 							t.Errorf("proxy step %q must select its route with backend", step.ID)
+						}
+					case "http":
+						if step.Spec.Backend == "" || step.Spec.Upstream != "" {
+							t.Errorf("http step %q must use backend", step.ID)
 						}
 					case "foreach":
 						checkSteps(step.Spec.Pipeline)
@@ -4740,7 +4745,7 @@ virtual_tools:
       - id: iqEval
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: $iqPath
           parse: json
@@ -4981,7 +4986,7 @@ virtual_tools:
       - id: call_http
         kind: http
         spec:
-          upstream: testbackend
+          backend: testbackend
           method: POST
           path: /api/echo
           parse: json
@@ -5078,13 +5083,13 @@ virtual_tools:
       - id: csrfBootstrap
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: GET
           path: /assets/index.html
       - id: acknowledge
         kind: http
         spec:
-          upstream: default
+          backend: default
           method: POST
           path: /api/acknowledge
           parse: json
@@ -5164,7 +5169,7 @@ virtual_tools:
             - id: fetch
               kind: http
               spec:
-                upstream: default
+                backend: default
                 pool: iq-bounded
                 method: GET
                 path: /api/recommendation
@@ -5272,7 +5277,7 @@ virtual_tools:
       - id: fetch
         kind: http
         spec:
-          upstream: default
+          backend: default
           retry: reconnect
           method: GET
           path: /unstable
@@ -5339,7 +5344,7 @@ virtual_tools:
       - id: fetch
         kind: http
         spec:
-          upstream: default
+          backend: default
           pool: short
           method: GET
           path: /slow
@@ -5411,7 +5416,7 @@ virtual_tools:
       - id: call
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: /api/v2/firewall/components/nexus/maven-central/evaluate
           parse: json
@@ -5626,7 +5631,7 @@ virtual_tools:
       - id: iqEval
         kind: http
         spec:
-          upstream: sonatypeiq
+          backend: sonatypeiq
           method: POST
           path: $iqPath
           parse: json

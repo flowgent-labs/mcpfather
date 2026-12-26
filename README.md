@@ -52,14 +52,14 @@ make
 - The server defaults to httpbin.org which echoes requests — great for quick verification:
 
 ```sh
-export MCP__UPSTREAM__DEFAULT__ENDPOINT=https://api.example.com
+export MCP__BACKENDS__DEFAULT__ENDPOINT=https://api.example.com
 
 # Optional 1: setup token from env
-export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
+export MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
 use-cases/confluence-mcp/bin/confluence-mcp -v 10 --transport http --port 8080
 
 # Optional 2: setup token from file (e.g: echo -n "YOUR_TOKEN" > /path/to/.credentials)
-export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE=/path/to/.credentials
+export MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE=/path/to/.credentials
 use-cases/confluence-mcp/bin/confluence-mcp -v 10 --transport http --port 8080
 ```
 
@@ -92,8 +92,8 @@ Invoke tools directly from the command line — no MCP agent needed. Useful for 
 
 ```sh
 # Set your upstream endpoint (required for real API calls)
-export MCP__UPSTREAM__DEFAULT__ENDPOINT=https://api.example.com
-export MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
+export MCP__BACKENDS__DEFAULT__ENDPOINT=https://api.example.com
+export MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN=your-token
 
 # First call: list available tools
 use-cases/confluence-mcp/bin/confluence-mcp -t cli list
@@ -220,8 +220,8 @@ server:
 | Layer | Config YAML path | Env var prefix | Role |
 |---|---|---|---|
 | **Server** | `server.auth.oidc` | `MCP__SERVER__AUTH__OIDC__*` | Validates AI agent bearer tokens (inbound) |
-| **Upstream OIDC** | `upstream.<name>.auth.oidc` | `MCP__UPSTREAM__<NAME>__AUTH__OIDC__*` | OIDC credentials scoped to a backend |
-| **Upstream Static** | `upstream.default.auth.static` | `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__*` | Server's own static token/cookie for upstream APIs |
+| **Upstream OIDC** | `backends.<name>.auth.oidc` | `MCP__BACKENDS__<NAME>__AUTH__OIDC__*` | OIDC credentials scoped to a backend |
+| **Upstream Static** | `backends.default.auth.static` | `MCP__BACKENDS__DEFAULT__AUTH__STATIC__*` | Server's own static token/cookie for upstream APIs |
 
 > The AI agent's inbound token is **never** forwarded upstream (MCP spec: Token Passthrough Prohibition).
 
@@ -237,18 +237,18 @@ server:
 
 | Variable | Description |
 |---|---|
-| `MCP__UPSTREAM__DEFAULT__ENDPOINT` | Base URL of the upstream API (default: `https://httpbin.org/anything`) |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_ID` | OIDC client ID for `upstream.default.auth.oidc` |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_SECRET` | OIDC client secret for `client_secret_basic` |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__DISCOVERY_URL` | Full OIDC discovery URL for the default backend |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__AUTH_METHOD` | Client authentication method, such as `client_secret_basic` or `private_key_jwt` |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY` | Inline RSA PEM for `private_key_jwt` (RS256) |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY_FILE` | Path to an RSA PEM file |
-| `MCP__UPSTREAM__DEFAULT__AUTH__OIDC__SCOPES` | Optional space-separated OAuth scopes |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN` | Static web token for upstream auth |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE` | Path to a file containing the web token |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__COOKIE_TOKEN` | Cookie token for upstream session auth |
-| `MCP__UPSTREAM__DEFAULT__AUTH__STATIC__COOKIE_TOKEN_FILE` | Path to a file containing the cookie token |
+| `MCP__BACKENDS__DEFAULT__ENDPOINT` | Base URL of the upstream API (default: `https://httpbin.org/anything`) |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_ID` | OIDC client ID for `backends.default.auth.oidc` |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_SECRET` | OIDC client secret for `client_secret_basic` |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__DISCOVERY_URL` | Full OIDC discovery URL for the default backend |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__AUTH_METHOD` | Client authentication method, such as `client_secret_basic` or `private_key_jwt` |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY` | Inline RSA PEM for `private_key_jwt` (RS256) |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY_FILE` | Path to an RSA PEM file |
+| `MCP__BACKENDS__DEFAULT__AUTH__OIDC__SCOPES` | Optional space-separated OAuth scopes |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN` | Static web token for upstream auth |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE` | Path to a file containing the web token |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__COOKIE_TOKEN` | Cookie token for upstream session auth |
+| `MCP__BACKENDS__DEFAULT__AUTH__STATIC__COOKIE_TOKEN_FILE` | Path to a file containing the cookie token |
 | ... | ... |
 
 Use `--config` (`-c`) for the main YAML and `--env-file` (`-E`) for a mounted `KEY=VALUE` file. Process environment overrides the env file, which overrides YAML. YAML values can reference `${NAME}` or use `${NAME:-default}`. Empty or unset variables use the specified default. Use snake_case configuration keys and uppercase environment names, with `__` separating nested keys.
@@ -259,7 +259,7 @@ Use `--config` (`-c`) for the main YAML and `--env-file` (`-E`) for a mounted `K
 2. **Static** checks the backend's `web_token` first, including environment overrides, then reads `web_token_file`. If both are empty it sends an empty Bearer credential and logs a warning. Set `cookie_token` or `cookie_token_file` for cookies. An OIDC-enabled backend requires its OIDC token even when a static web token is configured.
 
 ```yaml
-upstream:
+backends:
   default:
     endpoint: https://api.example.com
     auth:
@@ -268,7 +268,7 @@ upstream:
         discovery_url: https://iam.example.com/.well-known/openid-configuration
         client_id: mcpfather-client
         auth_method: private_key_jwt
-        client_private_key: ${MCP__UPSTREAM__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY}
+        client_private_key: ${MCP__BACKENDS__DEFAULT__AUTH__OIDC__CLIENT_PRIVATE_KEY}
         client_private_key_file: /path/key.pem
 ```
 
@@ -418,7 +418,7 @@ virtual_tools:
       - id: request
         kind: http
         spec:
-          upstream: default
+          backend: default
           pool: medium
           retry: standard
           method: GET
@@ -554,7 +554,7 @@ Both templates execute `gcloud alpha bq query` as a literal argv, without a shel
 
 #### Namespaces on forwarded MCP calls
 
-When a native tool or an HTTP pipeline step forwards a JSON-RPC 2.0 `tools/call`, MCPFather prefixes the outbound `params.name` with the selected backend key when that backend is a Relay. Generated native tools use `default`. An HTTP step with `upstream: sonarqube` sends a tool name such as `sonarqube__issues`. Protocol metadata is preserved, and legacy routing and credential keys are removed from `_meta`.
+When a native tool or an HTTP pipeline step forwards a JSON-RPC 2.0 `tools/call`, MCPFather prefixes the outbound `params.name` with the selected backend key when that backend is a Relay. Generated native tools use `default`. An HTTP step with `backend: sonarqube` sends a tool name such as `sonarqube__issues`. Protocol metadata is preserved, and legacy routing and credential keys are removed from `_meta`.
 
 The examples set `settings.namespace_separator` to `"__"` (the default). Set it to `"_"` for single-underscore peers. MCPFather resolves the separator from `routing.namespace_separator`, then `settings.namespace_separator`, then the older root `namespace_separator` key. The environment overrides follow the same order, starting with `MCP__ROUTING__NAMESPACE_SEPARATOR`. Configure the same value in each Relay Server's `relayer.namespace_separator` along the route. Each hop splits at the first occurrence. Backend and virtual-tool namespace identifiers cannot contain the active delimiter or end in an underscore. Tool suffixes retain every underscore. Changing the separator changes the names advertised to clients. The [legacy fixtures](pkg/generator/skills/virtual-tool-creator/resources/legacy/) preserve the older `upstream` format for comparison and integration tests.
 
@@ -576,7 +576,7 @@ virtual_tools:
       - id: sonar
         kind: http
         spec:
-          upstream: sonarqube
+          backend: sonarqube
           method: POST
           path: /mcp
           body: $input.request
@@ -612,9 +612,9 @@ Flink job tools support only application-mode `FlinkDeployment` resources (`spec
       "command": ["bash", "-c", "/path/to/confluence-mcp"],
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       },
       "enabled": true
     }
@@ -633,9 +633,9 @@ Flink job tools support only application-mode `FlinkDeployment` resources (`spec
       "command": "/path/to/confluence-mcp",
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -649,7 +649,7 @@ Flink job tools support only application-mode `FlinkDeployment` resources (`spec
 ```toml
 [mcp_servers.confluence-mcp]
 url = "http://localhost:8080/mcp"
-web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
+web_token_env_var = "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```
 
 ### Cursor
@@ -663,9 +663,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
       "command": "/path/to/confluence-mcp",
       "args": ["--transport", "stdio"],
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -682,9 +682,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
     "confluence-mcp": {
       "type": "remote",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -701,9 +701,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
     "confluence-mcp": {
       "url": "http://localhost:8080/mcp",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -717,7 +717,7 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```toml
 [mcp_servers.confluence-mcp]
 url = "http://localhost:8080/mcp"
-web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
+web_token_env_var = "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN"
 ```
 
 ### Cursor (Remote)
@@ -730,9 +730,9 @@ web_token_env_var = "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN"
     "confluence-mcp": {
       "url": "http://localhost:8080/mcp",
       "env": {
-        "MCP__UPSTREAM__DEFAULT__ENDPOINT": "https://api.example.com",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
-        "MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
+        "MCP__BACKENDS__DEFAULT__ENDPOINT": "https://api.example.com",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN": "your-token",
+        "MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN_FILE": "/path/to/fallback/.credentials"
       }
     }
   }
@@ -753,8 +753,8 @@ cp config.yaml ~/.my-mcp-server/config.yaml
 docker run -d --name my-mcp-server \
     --restart unless-stopped \
     -e HOME=/home/mcp \
-    -e MCP__UPSTREAM__DEFAULT__ENDPOINT="https://api.example.com" \
-    -e MCP__UPSTREAM__DEFAULT__AUTH__STATIC__WEB_TOKEN="your-token" \
+    -e MCP__BACKENDS__DEFAULT__ENDPOINT="https://api.example.com" \
+    -e MCP__BACKENDS__DEFAULT__AUTH__STATIC__WEB_TOKEN="your-token" \
     -v ~/.my-mcp-server:/home/mcp/.my-mcp-server \
     -p 8080:8080 -p 9991:9991 \
     ghcr.io/<YOUR_ORG>/my-mcp-server:v1.0.0
@@ -777,7 +777,7 @@ helm upgrade --install --namespace default \
   my-mcp-server ./deploy/helm \
   --set image.repository=ghcr.io/<YOUR_ORG>/my-mcp-server \
   --set image.tag=v1.0.0 \
-  --set mcp_config.upstream.default.endpoint=https://api.example.com
+  --set mcp_config.backends.default.endpoint=https://api.example.com
 ```
 
 Run `secret-setup.sh` before Helm installation. For `gcp`, `aws`, `azure`, `alicloud`, or `vault`, save the script's non-secret Helm output as `credentials-values.yaml`. Pass it directly to Helm with `-f`, or use the generated Makefile:
@@ -788,7 +788,7 @@ make deploy HELM_NAMESPACE=default HELM_VALUES=values.prod.yaml HELM_SECRET_VALU
 
 `HELM_VALUES` supplies the chart overrides and `HELM_SECRET_VALUES` supplies the bootstrap-generated provider settings. For Kubernetes, apply the Secret manifest as shown above and omit `HELM_SECRET_VALUES`. The Makefile is a convenience target that builds the image locally and calls Helm. Use Helm directly for an existing image. Configure the selected provider's CSI driver or Vault Agent Injector and its read identity first. The application reads the mounted `/var/secret/<mcp-server-name>.secret.env` via `--env-file`.
 
-Configure Helm OIDC under `mcp_config.upstream.<name>.auth.oidc` using the same fields and defaults as `config.yaml`. Use `client_secret_basic` (default) or `private_key_jwt`. Put credentials in the bundle with the backend's `MCP__UPSTREAM__<NAME>__AUTH__OIDC__*` prefix. Use a quoted PEM with `\n` escapes or set `client_private_key_file` to a mounted PEM. For AWS cross-account replication, supply a precreated replica ARN in the primary region in addition to the role and restriction you want.
+Configure Helm OIDC under `mcp_config.backends.<name>.auth.oidc` using the same fields and defaults as `config.yaml`. Use `client_secret_basic` (default) or `private_key_jwt`. Put credentials in the bundle with the backend's `MCP__BACKENDS__<NAME>__AUTH__OIDC__*` prefix. Use a quoted PEM with `\n` escapes or set `client_private_key_file` to a mounted PEM. For AWS cross-account replication, supply a precreated replica ARN in the primary region in addition to the role and restriction you want.
 
 For Azure, set `secret.azure.clientId` or the service account's `azure.workload.identity/client-id` annotation. For Alibaba Cloud, configure cross-region synchronization on the KMS instances first. When replica options are supplied, the script verifies that the newly published version reached those replicas.
 

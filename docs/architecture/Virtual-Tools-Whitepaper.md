@@ -93,7 +93,7 @@ paths:
       operationId: getProject
 ```
 
-With the Jira origin in `upstream.default.endpoint`, `GetProject({"projectIdOrKey":"DEMO","expand":"description"})` produces `GET /rest/api/2/project/DEMO?expand=description`. Credentials are selected from the backend configuration. Generation filters `--includes` and `--excludes` select emitted operations. `native_tools.expose` controls runtime registration.
+With the Jira origin in `backends.default.endpoint`, `GetProject({"projectIdOrKey":"DEMO","expand":"description"})` produces `GET /rest/api/2/project/DEMO?expand=description`. Credentials are selected from the backend configuration. Generation filters `--includes` and `--excludes` select emitted operations. `native_tools.expose` controls runtime registration.
 
 ### 5. Virtual tool definition and execution
 
@@ -114,7 +114,7 @@ A virtual tool defines `name`, `input_schema` and an ordered `pipeline`. Optiona
 This recipe combines a native Jira call, a hypothetical release API, a jq predicate and a small item pipeline. The requirement fails when the published list is empty.
 
 ```yaml
-upstream:
+backends:
   default: {endpoint: 'https://jira.example.test'}
   releases: {endpoint: 'https://releases.example.test'}
 virtual_tools:
@@ -129,7 +129,7 @@ virtual_tools:
         spec: {tool: GetProject, args: {projectIdOrKey: $input.key}, parse: json}
       - id: releases
         kind: http
-        spec: {upstream: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
+        spec: {backend: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
       - id: selected
         kind: jq
         spec: {from: $releases.body, expr: '[.items[] | select(.published)]'}

@@ -36,7 +36,7 @@ virtual_tools:
       - id: forward
         kind: http
         spec:
-          upstream: sonarqube
+          backend: sonarqube
           method: POST
           path: /mcp
           body: $input.request

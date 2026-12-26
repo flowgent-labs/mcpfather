@@ -127,7 +127,7 @@ virtual_tools:
     pipeline:
       - id: request
         kind: http
-        spec: {upstream: named, method: GET, path: /named, parse: json}
+        spec: {backend: named, method: GET, path: /named, parse: json}
       - id: response
         kind: return
         spec: {from: $request.body}

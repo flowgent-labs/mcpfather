@@ -39,8 +39,11 @@ func validateStep(step StepConfig, separator NamespaceSeparator) error {
 			return fmt.Errorf("Kind 'call' requires spec.args")
 		}
 	case "http":
-		if step.Spec.Upstream == "" {
-			return fmt.Errorf("Kind 'http' requires spec.upstream")
+		if step.Spec.Backend != "" && step.Spec.Upstream != "" {
+			return fmt.Errorf("http spec.backend cannot be combined with legacy spec.upstream")
+		}
+		if !separator.ValidNamespace(step.Spec.BackendName()) {
+			return fmt.Errorf("http spec.backend must be a fixed backend name")
 		}
 		if step.Spec.Method == "" {
 			return fmt.Errorf("Kind 'http' requires spec.method")
@@ -214,7 +217,6 @@ func extractRefs(step StepConfig) []string {
 	}
 
 	// Extract from http step fields
-	refs = append(refs, extractDollarRefs(step.Spec.Upstream)...)
 	refs = append(refs, extractDollarRefs(step.Spec.Method)...)
 	refs = append(refs, extractDollarRefs(step.Spec.Path)...)
 	for _, v := range step.Spec.Query {

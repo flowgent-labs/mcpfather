@@ -49,8 +49,8 @@ curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/components"
 - id: fetchComponents
   kind: http
   spec:
-    # named upstream key (added under upstream map): sonatypeiq
-    upstream: sonatypeiq
+    # named backend key under backends: sonatypeiq
+    backend: sonatypeiq
     method: GET
     path: /api/v2/components
     parse: json
@@ -63,7 +63,7 @@ curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/components"
 
 **Config** (`backend` entry):
 ```yaml
-upstream:
+backends:
   default:
     endpoint: https://api.example.com
     auth: ...
@@ -71,7 +71,7 @@ upstream:
     endpoint: https://iq.example.com
     auth:
       static:
-        web_token: "${MCP__UPSTREAM__SONATYPEIQ__AUTH__STATIC__WEB_TOKEN}"
+        web_token: "${MCP__BACKENDS__SONATYPEIQ__AUTH__STATIC__WEB_TOKEN}"
 ```
 
 The `http` step supports `query`, `headers`, and `body` fields with `$ref` resolution, and auto-detects JSON responses when `parse` is omitted. Its output is `{body, headers}`; downstream steps read the payload through `$stepId.body` and response headers through `$stepId.headers`. A non-2xx response causes the step to fail.

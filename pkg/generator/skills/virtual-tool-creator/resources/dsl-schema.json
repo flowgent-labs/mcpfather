@@ -429,6 +429,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/UpstreamEntryConfig"
           },
+          "deprecated": true,
           "type": "object"
         },
         "virtual_tools": {
@@ -530,6 +531,10 @@
       "additionalProperties": false,
       "description": "HTTP steps return an object with body and headers fields. The body field contains the parsed or raw response body; headers contains response header values. Pool and retry reference named middleware policies; omitted references use built-in defaults.",
       "properties": {
+        "backend": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "body": {},
         "headers": {
           "additionalProperties": {},
@@ -553,13 +558,10 @@
         },
         "retry": {
           "type": "string"
-        },
-        "upstream": {
-          "type": "string"
         }
       },
       "required": [
-        "upstream",
+        "backend",
         "method",
         "path"
       ],
@@ -1599,6 +1601,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/UpstreamEntryConfig"
       },
+      "deprecated": true,
       "type": "object"
     },
     "virtual_tools": {

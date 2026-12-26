@@ -93,7 +93,7 @@ paths:
       operationId: getProject
 ```
 
-当 `upstream.default.endpoint` 配置 Jira 的源站地址时，`GetProject({"projectIdOrKey":"DEMO","expand":"description"})` 对应 `GET /rest/api/2/project/DEMO?expand=description`。上游凭据来自后端配置。生成阶段用 `--includes` 和 `--excludes` 筛选操作，运行阶段用 `native_tools.expose` 控制注册范围。
+当 `backends.default.endpoint` 配置 Jira 的源站地址时，`GetProject({"projectIdOrKey":"DEMO","expand":"description"})` 对应 `GET /rest/api/2/project/DEMO?expand=description`。上游凭据来自后端配置。生成阶段用 `--includes` 和 `--excludes` 筛选操作，运行阶段用 `native_tools.expose` 控制注册范围。
 
 ### 5. 虚拟工具定义与执行
 
@@ -114,7 +114,7 @@ paths:
 以下示例组合 Jira 原生工具、示例发布 API、jq 过滤和遍历。未找到已发布记录时，`require.nonEmpty` 使流水线报错。
 
 ```yaml
-upstream:
+backends:
   default: {endpoint: 'https://jira.example.test'}
   releases: {endpoint: 'https://releases.example.test'}
 virtual_tools:
@@ -129,7 +129,7 @@ virtual_tools:
         spec: {tool: GetProject, args: {projectIdOrKey: $input.key}, parse: json}
       - id: releases
         kind: http
-        spec: {upstream: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
+        spec: {backend: releases, method: GET, path: /releases, query: {project: $input.key}, parse: json}
       - id: selected
         kind: jq
         spec: {from: $releases.body, expr: '[.items[] | select(.published)]'}
@@ -244,7 +244,7 @@ HTTP 地址依据 `server.tfs.base_uri` 或入站 HTTP 请求生成。CLI 可得
 <a id="backwards-compatibility"></a>
 ## Backwards Compatibility（向后兼容）
 
-原生和虚拟工具继续共用 MCP 发现与调用接口。已有的嵌套 `output` 配置仍支持显式本地产物路径。新的 Relay 文件示例可使用 `output_mode: file`。旧 Relay 专用地址可移到 `upstream.<name>.endpoint`，并为相应 command 节点设置 `spec.upstream`。历史下载 ID 和上传路径沿用原接口。
+原生和虚拟工具继续共用 MCP 发现与调用接口。已有的嵌套 `output` 配置仍支持显式本地产物路径。新的 Relay 文件示例可使用 `output_mode: file`。Relay 地址配置在 `backends.<name>.endpoint`。command 节点通过 `spec.backend` 选择命令后端。历史下载 ID 和上传路径沿用原接口。
 
 <a id="reference-implementation"></a>
 ## Reference Implementation（参考实现与差距审查）

@@ -346,6 +346,8 @@ func buildKindSpec(specType reflect.Type, sk pipeline.StepKindDef, defs Schema, 
 	case "command":
 		addRelayHopConstraints(schema, props)
 		addCommandConstraints(schema, defs, renames)
+	case "http":
+		props["backend"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern}
 	case "proxy":
 		props["backend"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern}
 		props["upstream"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern, "deprecated": true}

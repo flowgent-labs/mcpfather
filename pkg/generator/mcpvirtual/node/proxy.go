@@ -23,5 +23,5 @@ func ProxyNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.Ste
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return client.CallUpstreamTool(ctx, step.Spec.ProxyBackend(), step.Spec.RelayBackend(), tool, step.Spec.Via, args, maxBytes)
+	return client.CallUpstreamTool(ctx, step.Spec.BackendName(), step.Spec.RelayBackend(), tool, step.Spec.Via, args, maxBytes)
 }
