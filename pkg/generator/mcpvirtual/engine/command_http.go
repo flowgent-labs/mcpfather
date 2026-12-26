@@ -19,16 +19,24 @@ func NewHTTPCommandTransport(endpoint string) (pipeline.CommandTransport, error)
 
 // NewHTTPCommandTransportWithRequestHook lets the caller apply credentials to relay requests.
 func NewHTTPCommandTransportWithRequestHook(endpoint string, prepareRequest func(*http.Request) error) (pipeline.CommandTransport, error) {
+	return NewHTTPCommandTransportWithClient(endpoint, nil, prepareRequest)
+}
+
+// NewHTTPCommandTransportWithClient accepts the configured relay HTTP client.
+func NewHTTPCommandTransportWithClient(endpoint string, client *http.Client, prepareRequest func(*http.Request) error) (pipeline.CommandTransport, error) {
 	uri, err := url.Parse(endpoint)
 	if err != nil || (uri.Scheme != "http" && uri.Scheme != "https") || uri.Hostname() == "" || uri.User != nil || uri.Fragment != "" {
 		return nil, fmt.Errorf("command relay endpoint must be an absolute HTTP or HTTPS URL")
 	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	relayClient := *client
+	relayClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &httpCommandTransport{
 		endpoint:       uri.String(),
 		prepareRequest: prepareRequest,
-		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}},
+		client:         &relayClient,
 	}, nil
 }
 

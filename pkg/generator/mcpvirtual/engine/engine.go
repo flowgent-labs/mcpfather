@@ -105,7 +105,7 @@ func (e *Engine) buildTool(at config.VirtualToolConfig, separator pipeline.Names
 		if !ok {
 			return VirtualToolEntry{}, fmt.Errorf("proxy step requires an upstream MCP client")
 		}
-		if err := validateProxyUpstreams(at.Pipeline, client); err != nil {
+		if err := validateProxyUpstreams(at.Pipeline, client, at.Name); err != nil {
 			return VirtualToolEntry{}, err
 		}
 	case containsStepKind(at.Pipeline, "command"):
@@ -143,19 +143,22 @@ func (e *Engine) buildHandler(at config.VirtualToolConfig, inputValidator *jsons
 		}
 		executor := NewExecutor(e.registry, e.httpClient)
 		ctx = pipeline.WithNamespaceSeparator(ctx, separator)
-		return executor.Execute(pipeline.WithCommandToolName(ctx, at.Name), at.Pipeline, args)
+		return executor.Execute(pipeline.WithVirtualToolName(ctx, at.Name), at.Pipeline, args)
 	}
 }
 
-func validateProxyUpstreams(steps []pipeline.StepConfig, client pipeline.ProxyClient) error {
+func validateProxyUpstreams(steps []pipeline.StepConfig, client pipeline.ProxyClient, name string) error {
 	for _, step := range steps {
 		switch step.Kind {
 		case "proxy":
-			if err := client.ValidateProxyUpstream(step.Spec.Upstream, step.Spec.RelayBackend(), step.Spec.Via); err != nil {
+			if _, err := step.Spec.ProxyTool(name); err != nil {
+				return fmt.Errorf("Step %q: %w", step.ID, err)
+			}
+			if err := client.ValidateProxyUpstream(step.Spec.ProxyBackend(), step.Spec.RelayBackend(), step.Spec.Via); err != nil {
 				return fmt.Errorf("Step %q: %w", step.ID, err)
 			}
 		case "foreach":
-			if err := validateProxyUpstreams(step.Spec.Pipeline, client); err != nil {
+			if err := validateProxyUpstreams(step.Spec.Pipeline, client, name); err != nil {
 				return err
 			}
 		}

@@ -15,12 +15,32 @@ settings:
   namespace_separator: "__"
 
 backends:
-  mcp-relay-proxy:
+  relay-bridge:
     kind: relay
     endpoint: http://127.0.0.1:8080/
+    # Authenticates the Relay Bridge or CONNECT proxy itself.
+    # auth:
+    #   oidc:
+    #     enabled: false
+    #     discovery_url: ""
+    #     client_id: ""
+    #     client_secret_env: RELAY_BRIDGE_OIDC_SECRET
+    #   static:
+    #     web_token_env: RELAY_BRIDGE_TOKEN
   clickhouse-mcp:
     kind: upstream
-    endpoint: https://clickhouse-mcp.internal.example.com/mcp
+    endpoint: https://clickhouse-mcp.internal/mcp
+    transport: relay-bridge
+    # Authenticates the actual upstream for direct or HTTPS CONNECT calls.
+    # For JSON-RPC relay, configure upstream credentials on the host Relay Server.
+    # auth:
+    #   oidc:
+    #     enabled: false
+    #     discovery_url: ""
+    #     client_id: ""
+    #     client_secret_env: CLICKHOUSE_OIDC_SECRET
+    #   static:
+    #     web_token_env: CLICKHOUSE_MCP_TOKEN
 
 native_tools:
   expose:
@@ -50,8 +70,7 @@ virtual_tools:
         id: rows
         kind: proxy
         spec:
-          relay: mcp-relay-proxy
-          upstream: clickhouse-mcp
+          backend: clickhouse-mcp
           tool: run_query
           vars: {query: $sql}
           timeout: 20s

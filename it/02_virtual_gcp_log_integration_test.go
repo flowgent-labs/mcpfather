@@ -267,7 +267,8 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 		}
 		if r.URL.Path != "/relay/command/" || r.URL.Query().Get("scope") != "gcp" ||
 			r.Header.Get("Authorization") != "Bearer relay-fixture-token" || r.Header.Get("Cookie") != "" {
-			t.Error("request did not use the selected relay endpoint and its scoped credentials")
+			t.Errorf("unexpected relay route %s, matching token = %t, cookie set = %t",
+				r.URL.RequestURI(), r.Header.Get("Authorization") == "Bearer relay-fixture-token", r.Header.Get("Cookie") != "")
 			http.Error(w, "unexpected relay route or credentials", http.StatusBadRequest)
 			return
 		}
@@ -304,7 +305,7 @@ func TestE2E_MCP_GCPLogDownload(t *testing.T) {
 
 	projectDir, homeDir := genProject(t, "", ""), t.TempDir()
 	cleanup, baseURL := startMultiUpstreamServer(t, projectDir, homeDir, cfg,
-		"MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT="+relay.URL+"/relay/command/?scope=gcp")
+		"MCP__BACKENDS__RELAY_BRIDGE__ENDPOINT="+relay.URL+"/relay/command/?scope=gcp")
 	defer cleanup()
 
 	init, sessionID := mcpHTTPCall(t, baseURL, "ping", nil)

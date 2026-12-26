@@ -561,7 +561,9 @@ func IsDefaultUpstreamEndpoint() bool {
 
 // GetUpstreamToken returns the MCP server credential for the selected upstream.
 func GetUpstreamToken(ctx context.Context, name string) (string, error) {
-	return getUpstreamTokenWithClient(ctx, name, oidcHTTPClient)
+	client, closeIdle := backendHTTPClient(oidcHTTPClient, backendOIDCTLS(name))
+	defer closeIdle()
+	return getUpstreamTokenWithClient(ctx, name, client)
 }
 
 func getUpstreamTokenWithClient(ctx context.Context, name string, client *http.Client) (string, error) {
@@ -587,6 +589,13 @@ func getUpstreamTokenWithClient(ctx context.Context, name string, client *http.C
 			return "", fmt.Errorf("upstream %q authentication: %w", name, err)
 		}
 		return token, nil
+	}
+	if upstream.Auth.Static.WebTokenEnv != "" {
+		value := strings.TrimSpace(os.Getenv(upstream.Auth.Static.WebTokenEnv))
+		if value == "" {
+			return "", fmt.Errorf("backend %q token environment variable %q is empty", name, upstream.Auth.Static.WebTokenEnv)
+		}
+		return value, nil
 	}
 	return staticUpstreamToken(upstream.Auth.Static), nil
 }
@@ -616,6 +625,9 @@ func staticUpstreamCookie(cfg StaticAuthConfig) (string, bool) {
 	if cfg.CookieToken != "" {
 		return cfg.CookieToken, true
 	}
+	if cfg.CookieTokenEnv != "" {
+		return os.Getenv(cfg.CookieTokenEnv), true
+	}
 	if cfg.CookieTokenFile != "" {
 		if data, err := os.ReadFile(cfg.CookieTokenFile); err == nil {
 			return strings.TrimSpace(string(data)), true
@@ -637,14 +649,7 @@ func GetNamedUpstreamEndpoint(name string) string {
 
 // GetNamedUpstreamCookie returns the static cookie for a named backend upstream.
 func GetNamedUpstreamCookie(name string) string {
-	cfg := GetConfig()
-	if cfg == nil {
-		return ""
-	}
-	if cookie, ok := staticUpstreamCookie(cfg.Upstream[name].Auth.Static); ok {
-		return cookie
-	}
-	return GetUpstreamCookie()
+	return backendCookie(name)
 }
 
 // IsNamedUpstreamSessionForwardEnabled returns whether session forwarding is enabled

@@ -81,6 +81,7 @@ backends:
     endpoint: ""               # primary upstream API base URL (e.g. https://api.example.com)
     # When true, the MCP session ID is forwarded as X-MCP-Session-ID header.
     enable_mcp_session_forward: true
+    # Authenticates this upstream API directly.
     auth:
       # OIDC client credentials flow (machine-to-machine)
       oidc:
@@ -88,10 +89,12 @@ backends:
         discovery_url: ""     # full OIDC discovery URL
         client_id: ""
         client_secret: ""
+        # client_secret_env: UPSTREAM_OIDC_SECRET
         scopes: "openid"       # space-separated scope list
 
       # Static credentials for legacy / simple APIs
       static:
+        # web_token_env: UPSTREAM_WEB_TOKEN
         web_token: ""       # static Bearer token
         web_token_file: ""   # path to file containing bearer token (K8s secrets)
         cookie_token: ""        # static cookie (e.g. JSESSIONID for legacy systems)

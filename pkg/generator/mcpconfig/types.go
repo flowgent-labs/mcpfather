@@ -9,6 +9,7 @@ package mcpconfig
 
 import (
 	"cmp"
+	"crypto/tls"
 	"strconv"
 )
 
@@ -28,7 +29,7 @@ type Config struct {
 	Tools              NativeToolsConfig              `yaml:"native_tools"`
 	VirtualTools       []VirtualToolPipelineConfig    `yaml:"virtual_tools"`
 	Settings           RoutingConfig                  `yaml:"settings,omitempty" schema:"deprecated"` // Legacy alias.
-	NamespaceSeparator string                         `yaml:"namespace_separator,omitempty"` // Legacy alias.
+	NamespaceSeparator string                         `yaml:"namespace_separator,omitempty"`          // Legacy alias.
 }
 
 // RoutingConfig defines the tool namespace convention used for backend routing.
@@ -128,18 +129,40 @@ type TFSConfig struct {
 // UpstreamEntryConfig configures a named upstream backend for http pipeline nodes
 // and native tool forwarding. The key "default" is the primary upstream.
 type UpstreamEntryConfig struct {
-	Kind                    string             `yaml:"kind,omitempty"`
-	URL                     string             `yaml:"url,omitempty"`
-	Endpoint                string             `yaml:"endpoint"`
-	RelayProtocol           string             `yaml:"relay_protocol,omitempty"`
-	EnableMCPSessionForward bool               `yaml:"enable_mcp_session_forward"`
-	Auth                    UpstreamAuthConfig `yaml:"auth"`
-	AuthHeader              string             `yaml:"auth_header,omitempty"`
-	AuthEnv                 string             `yaml:"auth_env,omitempty"`
-	AllowExecutables        []string           `yaml:"allow_executables,omitempty"`
-	PrefixEnvs              []string           `yaml:"prefix_envs,omitempty"`
-	Timeout                 string             `yaml:"timeout,omitempty"`
-	FileMaxBytes            int64              `yaml:"file_max_bytes,omitempty"`
+	Kind                    string              `yaml:"kind,omitempty"`
+	URL                     string              `yaml:"url,omitempty"`
+	Endpoint                string              `yaml:"endpoint,omitempty"`
+	Transport               string              `yaml:"transport,omitempty"`
+	RelayProtocol           string              `yaml:"relay_protocol,omitempty"`
+	TLS                     *BackendTLSConfig   `yaml:"tls,omitempty"`
+	StripMeta               *bool               `yaml:"strip_meta,omitempty"`
+	Via                     []string            `yaml:"via,omitempty"`
+	EnableMCPSessionForward bool                `yaml:"enable_mcp_session_forward"`
+	Auth                    UpstreamAuthConfig  `yaml:"auth"`
+	AuthHeader              string              `yaml:"auth_header,omitempty"`
+	AuthEnv                 string              `yaml:"auth_env,omitempty"`
+	Permissions             *CommandPermissions `yaml:"permissions,omitempty"`
+	AllowExecutables        []string            `yaml:"allow_executables,omitempty"`
+	PrefixEnvs              []string            `yaml:"prefix_envs,omitempty"`
+	Timeout                 string              `yaml:"timeout,omitempty"`
+	FileMaxBytes            int64               `yaml:"file_max_bytes,omitempty"`
+	TLSConfig               *tls.Config         `yaml:"-"`
+}
+
+// BackendTLSConfig defines TLS policy for an outbound HTTPS connection.
+type BackendTLSConfig struct {
+	Enabled    *bool  `yaml:"enabled,omitempty"`
+	Verify     *bool  `yaml:"verify,omitempty"`
+	CACert     string `yaml:"ca_cert,omitempty"`
+	ClientCert string `yaml:"client_cert,omitempty"`
+	ClientKey  string `yaml:"client_key,omitempty"`
+	ServerName string `yaml:"server_name,omitempty"`
+}
+
+type CommandPermissions struct {
+	PrefixEnvs []string `yaml:"prefix_envs,omitempty"`
+	Allow      []string `yaml:"allow,omitempty"`
+	Deny       []string `yaml:"deny,omitempty"`
 }
 
 // ---- auth ----
@@ -170,13 +193,19 @@ type UpstreamAuthConfig struct {
 	Static StaticAuthConfig   `yaml:"static"`
 }
 
+// Configured reports whether this backend has a credential source.
+func (a UpstreamAuthConfig) Configured() bool {
+	return a.OIDC.Enabled || a.Env != "" || a.Static != (StaticAuthConfig{})
+}
+
 // UpstreamOIDCConfig configures machine-to-machine OIDC token exchange.
 type UpstreamOIDCConfig struct {
-	Enabled      bool   `yaml:"enabled"`
-	DiscoveryURL string `yaml:"discovery_url"`
-	ClientID     string `yaml:"client_id"`
-	AuthMethod   string `yaml:"auth_method"`
-	ClientSecret string `yaml:"client_secret"`
+	Enabled         bool   `yaml:"enabled"`
+	DiscoveryURL    string `yaml:"discovery_url"`
+	ClientID        string `yaml:"client_id"`
+	AuthMethod      string `yaml:"auth_method"`
+	ClientSecret    string `yaml:"client_secret"`
+	ClientSecretEnv string `yaml:"client_secret_env,omitempty"`
 	// ClientSecretFile points to a file containing the OIDC client secret.
 	// It is primarily used by Kubernetes CSI secret mounts.
 	ClientSecretFile     string `yaml:"client_secret_file"`
@@ -190,8 +219,10 @@ type UpstreamOIDCConfig struct {
 // StaticAuthConfig holds static credentials for legacy / simple upstream APIs.
 type StaticAuthConfig struct {
 	WebToken        string `yaml:"web_token"`
+	WebTokenEnv     string `yaml:"web_token_env,omitempty"`
 	WebTokenFile    string `yaml:"web_token_file"`
 	CookieToken     string `yaml:"cookie_token"`
+	CookieTokenEnv  string `yaml:"cookie_token_env,omitempty"`
 	CookieTokenFile string `yaml:"cookie_token_file"`
 }
 

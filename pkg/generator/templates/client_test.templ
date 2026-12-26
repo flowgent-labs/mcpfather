@@ -5,6 +5,7 @@ package mcputils
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"{{.ModuleName}}/pkg/mcpconfig"
 	"{{.ModuleName}}/pkg/mcpvirtual/pipeline"
 )
 
@@ -24,7 +26,7 @@ func TestProxyCONNECTCarriesOIDCAndMCP(t *testing.T) {
 	// The fixture is reachable only through the proxy's authority mapping.
 	const authority = "127.0.0.1:1"
 	const issuer = "https://" + authority
-	var discovery, token, calls atomic.Int32
+	var discovery, token, calls, commands atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -76,15 +78,27 @@ func TestProxyCONNECTCarriesOIDCAndMCP(t *testing.T) {
 				t.Errorf("unexpected MCP method %q", req.Method)
 				w.WriteHeader(http.StatusBadRequest)
 			}
+		case "/command":
+			var request pipeline.CommandRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
+				r.Header.Get("Authorization") != "Bearer command-fixture" || r.Header.Get("Cookie") != "target=fixture" ||
+				r.Header.Get("Proxy-Authorization") != "" || request.Name != "exec__preview" {
+				t.Error("CONNECT command did not use only its target credentials")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			commands.Add(1)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"result":{"content":[],"structuredContent":{"stdout":"command-ok","exit_code":0}}}`, request.ID)
 		default:
 			t.Errorf("unexpected HTTPS path %q", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer upstream.Close()
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != authority || r.Header.Get("Authorization") != "" {
-			t.Error("expected a CONNECT handshake without upstream credentials")
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != authority || r.TLS == nil ||
+			r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "Bearer bridge-fixture" {
+			t.Error("expected HTTPS CONNECT with only the Bridge credential")
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -117,12 +131,38 @@ func TestProxyCONNECTCarriesOIDCAndMCP(t *testing.T) {
 	}))
 	defer proxy.Close()
 
+	t.Setenv("TEST_TARGET_CLIENT_SECRET", "test-secret")
+	t.Setenv("TEST_TARGET_COMMAND_TOKEN", "command-fixture")
+	t.Setenv("TEST_TARGET_COMMAND_COOKIE", "target=fixture")
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw})
+	if err := os.WriteFile(caPath, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &Config{Upstream: map[string]UpstreamEntryConfig{
-		"relay": {Endpoint: proxy.URL, RelayProtocol: "connect"},
-		"db": {Endpoint: issuer + "/mcp", Auth: UpstreamAuthConfig{OIDC: UpstreamOIDCConfig{
-			Enabled: true, DiscoveryURL: issuer + discoveryPath, ClientID: "test-client", ClientSecret: "test-secret",
-		}}},
+		"relay": {
+			Kind: "relay", Endpoint: proxy.URL, RelayProtocol: "connect",
+			TLS: &mcpconfig.BackendTLSConfig{CACert: caPath},
+			Auth: UpstreamAuthConfig{Static: StaticAuthConfig{WebToken: "bridge-fixture"}},
+		},
+		"db": {
+			Kind: "upstream", Endpoint: issuer + "/mcp", Transport: "relay",
+			TLS: &mcpconfig.BackendTLSConfig{CACert: caPath},
+			Auth: UpstreamAuthConfig{OIDC: UpstreamOIDCConfig{
+				Enabled: true, DiscoveryURL: issuer + discoveryPath, ClientID: "test-client", ClientSecretEnv: "TEST_TARGET_CLIENT_SECRET",
+			}},
+		},
+		"exec": {
+			Kind: "command", Endpoint: issuer + "/command", Transport: "relay",
+			TLS: &mcpconfig.BackendTLSConfig{CACert: caPath},
+			Auth: UpstreamAuthConfig{Static: StaticAuthConfig{
+				WebTokenEnv: "TEST_TARGET_COMMAND_TOKEN", CookieTokenEnv: "TEST_TARGET_COMMAND_COOKIE",
+			}},
+		},
 	}}
+	if err := validateBackends(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
 	previousConfig, previousOIDC := GetConfig(), upstreamOIDC
 	t.Cleanup(func() {
 		SetConfig(previousConfig)
@@ -130,21 +170,23 @@ func TestProxyCONNECTCarriesOIDCAndMCP(t *testing.T) {
 	})
 	SetConfig(cfg)
 	upstreamOIDC = map[string]*oidcManager{"db": {cfg: cfg.Upstream["db"].Auth.OIDC}}
-	pool, err := currentHTTPMiddlewareRegistry().pool("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport := pool.Transport.(*http.Transport)
-	previousTLS := transport.TLSClientConfig
-	transport.TLSClientConfig = upstream.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	t.Cleanup(func() { transport.TLSClientConfig = previousTLS })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if _, err := (&NamedUpstreamHTTPClient{}).CallUpstreamTool(ctx, "db", "relay", "run_query", nil, nil, 1<<16); err != nil {
+	if _, err := (&NamedUpstreamHTTPClient{}).CallUpstreamTool(ctx, "db", "", "run_query", nil, nil, 1<<16); err != nil {
 		t.Fatal(err)
 	}
 	if discovery.Load() != 1 || token.Load() != 1 || calls.Load() != 1 {
 		t.Fatalf("discovery/token/tools calls = %d/%d/%d, want 1/1/1", discovery.Load(), token.Load(), calls.Load())
+	}
+	command, err := (&NamedUpstreamHTTPClient{}).CommandTransport("exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := command.Send(ctx, pipeline.CommandRequest{
+		JSONRPC: "2.0", ID: "command-1", Method: pipeline.CommandMethod, Name: "exec__preview",
+	})
+	if err != nil || result.Error != nil || result.Result == nil || string(result.Result.Stdout) != `"command-ok"` || commands.Load() != 1 {
+		t.Fatalf("unexpected tunneled command result: %+v (%v)", result, err)
 	}
 }
 
@@ -524,7 +566,7 @@ func TestResilientUpstreamRequestDiscardsRetryableResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := doResilientUpstreamRequest(req.Context(), "", "fast", req)
+	resp, err := doResilientUpstreamRequest(req.Context(), "", "fast", "", req)
 	if err != nil {
 		t.Fatalf("resilient request: %v", err)
 	}
@@ -624,7 +666,7 @@ func TestResilientUpstreamRequestStopsAfterMaxRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := doResilientUpstreamRequest(req.Context(), "", "limited", req)
+	resp, err := doResilientUpstreamRequest(req.Context(), "", "limited", "", req)
 	if err != nil {
 		t.Fatalf("retry exhaustion returned transport error: %v", err)
 	}
@@ -668,7 +710,7 @@ func TestResilientUpstreamRequestDoesNotRetryNetworkErrorsWhenDisabled(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := doResilientUpstreamRequest(req.Context(), "", "status-only", req)
+	resp, err := doResilientUpstreamRequest(req.Context(), "", "status-only", "", req)
 	if resp != nil {
 		resp.Body.Close()
 	}
@@ -704,7 +746,7 @@ func TestResilientUpstreamRequestDoesNotReplayNonReplayableBody(t *testing.T) {
 	if req.GetBody != nil {
 		t.Fatal("test request unexpectedly has a replayable body")
 	}
-	resp, err := doResilientUpstreamRequest(req.Context(), "", "post", req)
+	resp, err := doResilientUpstreamRequest(req.Context(), "", "post", "", req)
 	if err != nil {
 		t.Fatalf("status response should be returned for normal HTTP handling: %v", err)
 	}
@@ -740,7 +782,7 @@ func TestRetryMaxElapsedTimeIsAHardBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	resp, err := doResilientUpstreamRequest(req.Context(), "", "bounded", req)
+	resp, err := doResilientUpstreamRequest(req.Context(), "", "bounded", "", req)
 	if resp != nil {
 		resp.Body.Close()
 	}
@@ -771,7 +813,7 @@ func TestBuiltInRetryPolicyIsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := doResilientUpstreamRequest(req.Context(), "", "", req)
+	resp, err := doResilientUpstreamRequest(req.Context(), "", "", "", req)
 	if err != nil {
 		t.Fatalf("request with disabled retry: %v", err)
 	}
@@ -884,7 +926,7 @@ func TestMarshalUpstreamJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, separator := range []pipeline.NamespaceSeparator{"__", "_"} {
-				body, err := marshalUpstreamJSON(json.RawMessage(tc.body), "sonarqube", separator)
+				body, err := marshalUpstreamJSON(json.RawMessage(tc.body), "sonarqube", separator, true)
 				want := strings.ReplaceAll(tc.want, "sonarqube__", "sonarqube"+string(separator))
 				if err != nil || string(body) != want {
 					t.Fatalf("separator %q: request body = %s, %v, want %s", separator, body, err, want)

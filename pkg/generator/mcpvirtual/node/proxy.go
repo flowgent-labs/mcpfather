@@ -13,11 +13,15 @@ func ProxyNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.Ste
 	if err != nil {
 		return nil, err
 	}
+	tool, err := step.Spec.ProxyTool(pipeline.VirtualToolName(ctx, ""))
+	if err != nil {
+		return nil, err
+	}
 	args, err := rctx.ResolveMap(step.Spec.Vars)
 	if err != nil {
 		return nil, fmt.Errorf("proxy vars: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return client.CallUpstreamTool(ctx, step.Spec.Upstream, step.Spec.RelayBackend(), step.Spec.Tool, step.Spec.Via, args, maxBytes)
+	return client.CallUpstreamTool(ctx, step.Spec.ProxyBackend(), step.Spec.RelayBackend(), tool, step.Spec.Via, args, maxBytes)
 }

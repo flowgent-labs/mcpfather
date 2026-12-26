@@ -439,43 +439,57 @@ disabled request timeout, and `max_retries: 0`.
 
 | Field | Purpose |
 |---|---|
-| `spec.upstream` | Fixed target name. For namespaced relay calls, the destination Relay resolves it in its backend table. For direct or CONNECT calls, MCPFather resolves it in its own backend table. |
-| `spec.relay` | Optional name in MCPFather's `backends` pointing to the Relay Proxy HTTP endpoint. Omit it for direct Streamable HTTP. |
-| `spec.via` | Up to four additional Relay namespaces, in traversal order after the initial Relay selected by `spec.relay`. |
-| `spec.tool` | Required fixed upstream tool name. |
+| `spec.backend` | Named `kind: upstream` backend. Its `endpoint` is the MCP URL, and its `transport` selects the connection. |
+| `spec.tool` | Optional fixed tool name. Defaults to the enclosing virtual tool's name. |
 | `spec.vars` | Upstream argument names mapped to static values or pipeline references. Omit it for a tool with no arguments. |
 | `spec.timeout` | Time budget for the direct call or for waiting for Relay. Defaults to `30s`. |
 | `spec.max_response_bytes` | Per-response HTTP body limit at MCPFather. Defaults to 1 MiB. |
 
-MCPFather applies schema defaults and rejects undeclared arguments. A Relay-bound call sends `tools/call` with `params.name: clickhouse-mcp__run_query`. A two-hop route adds the next Relay backend name as the outermost prefix, for example `relay-west__clickhouse-mcp__run_query`. Each relay consumes the first prefix and looks up its own configured backend. Transport selection is independent of the tool name.
+MCPFather applies schema defaults and rejects undeclared arguments. The public tool `clickhouse_select_columns` sets `spec.backend: clickhouse-mcp` and `spec.tool: run_query`. With `backends.clickhouse-mcp.transport: relay-bridge`, MCPFather sends `tools/call` with `params.name: clickhouse-mcp__run_query` to the Bridge. The Bridge forwards the packet, and the host Relay uses `clickhouse-mcp` to select its backend and forwards `run_query` to the configured endpoint. Set additional hop prefixes with `backends.<name>.via`. For example, `via: [relay-west]` sends `relay-west__clickhouse-mcp__run_query`.
 
 The [ClickHouse example](./pkg/generator/skills/virtual-tool-creator/resources/clickhouse-proxy-example-config.yaml) follows the PostgreSQL query layout. Use `clickhouse_select_columns` to inspect a table and `clickhouse_select_group` to count rows by `trace_id`, `version_id`, and `business_date`. Both require `database` and `table_name`. The example databases are `etl_dev` and `etl_uat`. The `clickhouse_select_group_platdev` and `clickhouse_select_top_platdev` tools fix the database to `etl_dev`. The top-rows tool accepts an enumerated `columns` list and defaults to the three grouping columns. Group and top-rows queries return 10 rows by default and accept up to 200.
 
-In mailbox mode, configure the actual ClickHouse endpoint and authentication in the final Relay's `relayer.backends.clickhouse-mcp`. Set `spec.relay` to the first Relay entry in MCPFather's `backends`. Legacy proxy steps can still use `spec.transport` for the Relay entry. If using the optional Standard CONNECT listener with `relay_protocol: connect`, list the permitted HTTPS origins as named Relay backends and configure the OIDC discovery URL and upstream credentials in MCPFather. [Relay configuration](https://github.com/flowgent-labs/mcp-relay)
+In mailbox mode, configure the ClickHouse endpoint and credentials in the final Relay's `relayer.backends.clickhouse-mcp`. For a direct connection, set `transport: local` or omit `transport`. For an HTTPS CONNECT tunnel, keep the upstream's HTTPS `endpoint`, select the Relay with `transport`, and set `relay_protocol: connect` on that Relay backend. Configure credentials for each connection and allow the HTTPS authorities on the Relay host. [Relay configuration](https://github.com/flowgent-labs/mcp-relay)
 
 #### Command steps
 
-`kind: command` runs a fixed executable. Each arg stays one argv element. Set `spec.backend` and omit `spec.mode`. A local command backend uses `allow_executables` and `prefix_envs`. A delegated backend sends the same MCP JSON-RPC `tools/call` to the file Bridge or the standalone Relay listener, as selected by the backend endpoint. Its namespace is the backend name, and rendered argv goes in `params.arguments`.
+`kind: command` runs a fixed executable and requires `transport`. A local command uses the built-in `local` transport and checks rendered argv and environment variables against its permissions. A remote command selects a named Relay transport and sends MCP JSON-RPC `tools/call`. Its namespace is the command backend name, and rendered argv goes in `params.arguments`.
 
 ```yaml
 backends:
-  mcp-relay-proxy:
+  relay-bridge:
     kind: relay
-    endpoint: http://127.0.0.1:8080/
-  direct-exec:
+    endpoint: https://relay.internal:8080/
+    tls:
+      verify: true
+  clickhouse-mcp:
+    kind: upstream
+    endpoint: https://clickhouse-mcp.internal/mcp
+    transport: relay-bridge
+  command-local:
     kind: command
-    allow_executables: [gcloud, kubectl]
-    prefix_envs: [KUBE_, KUBECONFIG]
-    timeout: 60s
-  command-exec:
+    transport: local
+    timeout: 30s
+    permissions:
+      prefix_envs: [KUBE_, KUBECONFIG]
+      allow: ["Bash(gcloud *)", "Bash(kubectl *)"]
+      deny: ["Read(./.env)"]
+  command-remote:
     kind: command
-    endpoint: mcp-relay-proxy
-    timeout: 60s
+    transport: relay-bridge
+    timeout: 30s
+    file_max_bytes: 134217728
 ```
 
-In a virtual tool, set `namespace: command-exec` to expose a tool such as `command-exec__gcp_log_query`, and set `backend: command-exec` on its command step. A local deployment can select `backend: direct-exec` with the same command template. The public `namespace` controls discovery and is independent of the execution backend. The loader still accepts `spec.target` as a deprecated alias for `spec.backend` and accepts legacy named `upstream` configuration. Remove `spec.mode` from existing command pipelines. Legacy Relay commands use the `command-exec` namespace. Update both ends of the Relay connection to use the new wire format.
+Set `spec.backend` to the command backend name. Configure that same backend name on the Relay host for remote commands. The virtual tool's optional `namespace` controls the public name independently of the execution backend. JSON-RPC remote commands use the Relay backend's TLS and credentials. A command using HTTPS CONNECT sets its own HTTPS `endpoint` and target credentials. The Relay host still enforces its local permission policy.
 
-Keep flags, subcommands and `--` static. Templates supply values only, such as `'--namespace={{.input.namespace}}'`. MCPFather validates declared inputs against `input_schema`, rejects control characters and leading dashes in rendered values, and enforces 4,096 bytes per argument and 16,384 bytes overall. Relay Server rechecks argv with its own flag allowlist and does not expand `$VAR` in arguments. Override `backends.mcp-relay-proxy.endpoint` with `MCP__BACKENDS__MCP_RELAY_PROXY__ENDPOINT`.
+TLS follows the endpoint scheme and verifies HTTPS peers by default. The `tls` object supports `enabled`, `verify`, `ca_cert`, `client_cert`, `client_key`, and `server_name`. Certificate and key fields take local file paths. Local commands cannot specify `tls` or `auth`.
+
+For JSON-RPC relay, `backends.relay-bridge.auth` authenticates the Bridge connection. Configure the actual MCP upstream's credentials in the destination Relay Server's `relayer.backends`. In a direct or HTTPS CONNECT route, the upstream backend's `auth` authenticates the actual upstream. CONNECT sends the Relay credential in the proxy handshake and the target credential inside the tunnel.
+
+Credentials can come from `auth.oidc.client_secret_env` or `auth.static.web_token_env` and `cookie_token_env`. These fields name environment variables. For raw MCP JSON-RPC forwarding, set `strip_meta: false` to retain the full protocol metadata object.
+
+Keep flags, subcommands and `--` static. Templates supply values only, such as `'--namespace={{.input.namespace}}'`. MCPFather validates declared inputs against `input_schema`, rejects control characters and leading dashes in rendered values, and enforces 4,096 bytes per argument and 16,384 bytes overall. Relay Server rechecks argv with its own flag allowlist and does not expand `$VAR` in arguments. Override `backends.relay-bridge.endpoint` with `MCP__BACKENDS__RELAY_BRIDGE__ENDPOINT`.
 
 Inline output is the default and can be selected with `output_mode: inline`. It provides `exit_code`, `stdout`, and `stderr`. Each stream is capped at 1 MiB. A nonzero exit code still produces a step result. With `parse: json`, valid JSON is decoded and incomplete or invalid JSON is retained as text.
 
@@ -512,16 +526,16 @@ start_time: "2026-12-20T01:00:00Z"
 end_time: "2026-12-20T02:00:00Z"
 ```
 
-`gcp_log_download` accepts the same query inputs. Both GCP tools use `backend: command-exec`, which delegates to `backends.mcp-relay-proxy`. Set that Relay backend's endpoint to its HTTP address. On Relay Server, allow `gcloud` under the `command-exec` backend's permissions, run it under an account with Cloud Logging read permissions, and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The signed HTTP URL can be reused within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
+`gcp_log_download` accepts the same query inputs. Both GCP tools use `backend: command-exec`, which delegates to `backends.relay-bridge`. Set that Relay backend's endpoint to its HTTP address. On Relay Server, allow `gcloud` under the `command-exec` backend's permissions, run it under an account with Cloud Logging read permissions, and ensure the returned `artifact.vm_path` is readable by MCPFather. Both tools copy the file into TFS, and `gcp_log_download` returns `Please read this result file: <TFS address>`. TFS uses `server.tfs.base_uri` when configured, derives the URL from the incoming HTTP request otherwise, and uses a local file URI for CLI calls without a public base URI. The signed HTTP URL can be reused within the TFS retention period. [Download YAML](./pkg/generator/skills/virtual-tool-creator/resources/gcp-log-query-example-config.yaml)
 
 #### Cloud Storage files
 
-Add the [GCS virtual-tool example](./pkg/generator/skills/virtual-tool-creator/resources/gcp-storage-example-config.yaml) to the generated server. The general tools take an exact `uri`; they do not accept wildcards or bucket-only paths.
+Add the [GCS virtual-tool example](./pkg/generator/skills/virtual-tool-creator/resources/gcp-storage-example-config.yaml) to the generated server. The general tools take separate `bucket` and `objectPath` fields and build one exact object URI internally.
 
-- `gcp_gs_cat`: Pass `{"uri":"gs://my-bucket/jobs/manifest.json"}` to read small UTF-8 JSON or text files inline. Objects over 64 KiB are rejected; use the download tool instead.
-- `gcp_gs_download`: Pass `{"uri":"gs://my-bucket/jobs/flink-job.jar"}` to get signed TFS artifact metadata. `gcloud storage cp` streams to stdout, and Relay keeps stderr out of the file. The default size limit is 128 MiB; to raise it, configure `spec.output.max_bytes` and the Relay's `server.command.file_max_bytes`. Set the Relay command and proxy timeouts to accommodate long transfers. Failed or oversized transfers do not return a download URL.
+- `gcp_gs_cat` accepts `{"bucket":"my-bucket","objectPath":"jobs/manifest.json"}` and returns up to 64 KiB of UTF-8 text inline.
+- `gcp_gs_download` accepts `{"bucket":"my-bucket","objectPath":"jobs/flink-job.jar"}` and returns signed TFS artifact metadata. `gcloud storage cp` streams to stdout, and Relay keeps stderr out of the file. The default size limit is 128 MiB. Configure `spec.output.max_bytes` and the Relay command backend's `file_max_bytes` for larger transfers. Set the Relay command and Bridge timeouts to accommodate long transfers. Failed or oversized transfers do not return a download URL.
 
-`gcp_gs_cat_etl_platdev` and `gcp_gs_download_etl_platdev` use the fixed `gs://xxx-etl-dev` bucket. Pass only `object`, for example `{"object":"jobs/deployed.json"}` or `{"object":"jobs/flink-job.jar"}`; callers cannot override the bucket. To add a variant such as UAT, use its namespace-specific tool names and set its fixed bucket in the URI-building step.
+`gcp_gs_cat_etl_platdev` and `gcp_gs_download_etl_platdev` use the fixed bucket `xxx-etl-dev`. Pass only `objectPath`, for example `{"objectPath":"jobs/deployed.json"}`. To add an environment variant, set its fixed bucket in the URI-building step.
 
 Install `gcloud` on the Relay host and use an account with object-read access on the intended buckets. The updated Relay must support `output.stream: stdout`. If you override the default `gcloud` flag policy, include `--range`, `--quiet`, and `--verbosity`. [Cloud Storage reads](https://docs.cloud.google.com/storage/docs/streaming-reads)
 
@@ -574,7 +588,7 @@ virtual_tools:
 
 #### Kubernetes and Flink troubleshooting
 
-Add the example entries to `virtual_tools` in the generated server's `config.yaml` and set `backends.mcp-relay-proxy.endpoint`. The basic and Flink command steps use `backend: command-exec`, which delegates to that Relay. Install `kubectl` and, for the Envoy route tool, `egctl` on the relay execution host. Start Relay Server with `MCP_RELAY_COMMAND_ENV_KUBECONFIG="$HOME/.kube/config.gke.myproject_automation"` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL=1`. Relay expands each requested environment value using its execution environment and matches it against the corresponding exported command value. Generic tools accept `namespace`; `*_for_platdev` examples fix it in the pipeline. Use `k8s_basic_configmap_yaml` for the full ConfigMap and `k8s_flink_deployment_describe` for an application-mode FlinkDeployment. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
+Add the example entries to `virtual_tools` in the generated server's `config.yaml` and set `backends.relay-bridge.endpoint`. The basic and Flink command steps use `backend: command-exec`, which delegates to that Relay. Install `kubectl` and, for the Envoy route tool, `egctl` on the relay execution host. Start Relay Server with `MCP_RELAY_COMMAND_ENV_KUBECONFIG="$HOME/.kube/config.gke.myproject_automation"` and `MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL=1`. Relay expands each requested environment value using its execution environment and matches it against the corresponding exported command value. Generic tools accept `namespace`; `*_for_platdev` examples fix it in the pipeline. Use `k8s_basic_configmap_yaml` for the full ConfigMap and `k8s_flink_deployment_describe` for an application-mode FlinkDeployment. [Basic diagnostic YAML](./pkg/generator/skills/virtual-tool-creator/resources/k8s-basic-diagnosis-example-config.yaml)
 
 The DNS probe runs `nslookup` for a Service name or reads `/etc/resolv.conf` from the configured diagnostics Pod. Set the allowed probe namespace, Pod, container and cluster domain in the recipe, and scope the probe credential to the intended Pod and `pods/exec`. The Envoy route tool takes its own `namespace` and `pod` and uses `egctl` to port-forward to the configured proxy's admin endpoint. [Kubernetes DNS diagnostics](https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/) · [Envoy Gateway egctl](https://gateway.envoyproxy.io/docs/tasks/operations/egctl/)
 

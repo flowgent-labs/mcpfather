@@ -2,6 +2,7 @@ package tests
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -123,9 +124,10 @@ func TestE2E_VirtualTool_ClickHouseProxy(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := strings.Replace(clickHouseProxyExample(t), "          relay: mcp-relay-proxy\n", "", 1)
+	cfg := clickHouseProxyExample(t)
 	cleanup, gateway := startMultiUpstreamServer(t, genProject(t, "", ""), t.TempDir(), cfg,
-		"MCP__UPSTREAM__CLICKHOUSE_MCP__ENDPOINT="+upstream.URL+"/mcp",
+		"MCP__BACKENDS__CLICKHOUSE_MCP__TRANSPORT=local",
+		"MCP__BACKENDS__CLICKHOUSE_MCP__ENDPOINT="+upstream.URL+"/mcp",
 		"MCP__UPSTREAM__CLICKHOUSE_MCP__AUTH__STATIC__WEB_TOKEN=gateway-token",
 	)
 	defer cleanup()
@@ -228,8 +230,12 @@ func TestE2E_VirtualTool_NamedRelayTransport(t *testing.T) {
 }
 
 func testNamedRelayTransport(t *testing.T, separator string) {
+	route := "clickhouse-mcp" + separator + "run_query"
+	if separator == "_" {
+		route = "relay-west" + separator + route
+	}
 	var calls atomic.Int32
-	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var req struct {
 			Method string
@@ -245,14 +251,14 @@ func testNamedRelayTransport(t *testing.T, separator string) {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		if req.Method != pipeline.CommandMethod || len(req.Params.Meta) != 0 ||
+		if req.Method != pipeline.CommandMethod || len(req.Params.Meta) != 0 || r.TLS == nil ||
 			r.Header.Get("X-Relay-Token") != "relay-fixture" {
 			t.Errorf("wrong method, metadata or credentials on the relay link")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Params.Name {
-		case strings.Join([]string{"relay-west", "clickhouse-mcp", "run_query"}, separator):
-			const want = clickHouseTopSQL + "10"
+		case route:
+			const want = "SELECT name AS column_name, type AS data_type, character_octet_length, numeric_precision, numeric_scale, default_kind, default_expression FROM system.columns WHERE database = 'etl_dev' AND table = 'job_runs' ORDER BY position"
 			if req.Params.Arguments["query"] != want {
 				t.Error("wrong query argument")
 			}
@@ -268,27 +274,41 @@ func testNamedRelayTransport(t *testing.T, separator string) {
 		}
 	}))
 	defer relay.Close()
+	caPath := filepath.Join(t.TempDir(), "relay-ca.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("TEST_NAMED_RELAY_HEADER", "relay-fixture")
 	example := clickHouseProxyExample(t)
 	example = strings.Replace(example, "backends:\n", `backends:
-  relay-exec: {kind: command, endpoint: mcp-relay-proxy}
-  direct-exec: {kind: command, allow_executables: [printf], prefix_envs: [KUBE_]}
+  relay-exec:
+    kind: command
+    transport: relay-bridge
+    permissions: &fixtures {allow: ["Bash(printf *)"], deny: ["Bash(printf forbidden)"], prefix_envs: [KUBE_]}
+  direct-exec: {kind: command, transport: local, permissions: *fixtures}
 `, 1)
-	example = strings.Replace(example, "    endpoint: http://127.0.0.1:8080/", `    endpoint: http://127.0.0.1:8080/
+	example = strings.Replace(example, "    endpoint: http://127.0.0.1:8080/", fmt.Sprintf(`    endpoint: %s
+    tls: {verify: true, ca_cert: %q}
     auth_header: X-Relay-Token
-    auth_env: TEST_NAMED_RELAY_HEADER`, 1)
-	example = strings.Replace(example, "          relay: mcp-relay-proxy\n", "          relay: mcp-relay-proxy\n          via: [relay-west]\n", 1)
+    auth_env: TEST_NAMED_RELAY_HEADER`, relay.URL, caPath), 1)
+	if separator == "_" {
+		const upstreamRoute = "    endpoint: https://clickhouse-mcp.internal/mcp\n    transport: relay-bridge\n"
+		example = strings.Replace(example, upstreamRoute, upstreamRoute+"    via: [relay-west]\n", 1)
+	}
 	const command = `
   - name: host_command
     namespace: %[1]s
-    input_schema: {type: object}
+    input_schema:
+      type: object
+      properties:
+        message: {type: string, enum: [direct-fixture, forbidden], default: direct-fixture}
     pipeline:
       - id: host
         kind: command
         spec:
           backend: %[1]s
           command: printf
-          args: ['direct-fixture']
+          args: ['{{.input.message}}']
       - id: done
         kind: return
         spec: {from: $host.stdout}
@@ -321,11 +341,11 @@ func testNamedRelayTransport(t *testing.T, separator string) {
 				cfg += fileCommand + strings.Replace(legacy, "backend: direct-exec", "target: direct-exec", 1)
 			}
 			cleanup, gateway := startMultiUpstreamServer(t, project, t.TempDir(), cfg,
-				"MCP__BACKENDS__MCP_RELAY_PROXY__ENDPOINT="+relay.URL,
+				"MCP__BACKENDS__RELAY_BRIDGE__ENDPOINT="+relay.URL,
 			)
 			defer cleanup()
 			if backend == "relay-exec" {
-				if got := mcpCallVirtualTool(t, gateway, clickHouseTopName, map[string]any{"table_name": "job_runs"}); !strings.Contains(got, `"status": "ready"`) {
+				if got := mcpCallVirtualTool(t, gateway, "clickhouse_select_columns", map[string]any{"database": "etl_dev", "table_name": "job_runs"}); !strings.Contains(got, `"status": "ready"`) {
 					t.Fatalf("unexpected relayed query result: %s", got)
 				}
 			}
@@ -337,6 +357,7 @@ func testNamedRelayTransport(t *testing.T, separator string) {
 			if got := mcpCallVirtualTool(t, gateway, backend+separator+"host_command", nil); got != want {
 				t.Fatalf("command result = %q, want %q", got, want)
 			}
+			mcpCallVirtualToolError(t, gateway, backend+separator+"host_command", map[string]any{"message": "forbidden"})
 			if backend == "direct-exec" {
 				for _, tool := range []string{"host_file", "host_file_legacy"} {
 					link := mcpCallVirtualTool(t, gateway, backend+separator+tool, nil)
@@ -370,7 +391,10 @@ func TestE2E_VirtualTool_ConnectRejectsHTTPDestinations(t *testing.T) {
 		name string
 		env  []string
 	}{
-		{"mcp", []string{"MCP__UPSTREAM__CLICKHOUSE_MCP__ENDPOINT=http://127.0.0.1:1/mcp"}},
+		{"mcp", []string{
+			"MCP__BACKENDS__CLICKHOUSE_MCP__TRANSPORT=local",
+			"MCP__BACKENDS__CLICKHOUSE_MCP__ENDPOINT=http://127.0.0.1:1/mcp",
+		}},
 		{"oidc_discovery", []string{
 			"MCP__UPSTREAM__CLICKHOUSE_MCP__AUTH__OIDC__ENABLED=true",
 			"MCP__UPSTREAM__CLICKHOUSE_MCP__AUTH__OIDC__DISCOVERY_URL=http://127.0.0.1:1/.well-known/openid-configuration",
@@ -378,10 +402,14 @@ func TestE2E_VirtualTool_ConnectRejectsHTTPDestinations(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			env := append([]string{
-				"MCP__UPSTREAM__MCP_RELAY_PROXY__ENDPOINT=" + relay.URL,
-				"MCP__UPSTREAM__MCP_RELAY_PROXY__RELAY_PROTOCOL=connect",
+				"MCP__BACKENDS__RELAY_BRIDGE__ENDPOINT=" + relay.URL,
+				"MCP__BACKENDS__RELAY_BRIDGE__RELAY_PROTOCOL=connect",
 			}, test.env...)
-			cleanup, gateway := startMultiUpstreamServer(t, project, t.TempDir(), clickHouseProxyExample(t), env...)
+			cfg := clickHouseProxyExample(t)
+			if test.name == "mcp" {
+				cfg = strings.Replace(cfg, "          backend: clickhouse-mcp\n", "          upstream: clickhouse-mcp\n          relay: relay-bridge\n", 1)
+			}
+			cleanup, gateway := startMultiUpstreamServer(t, project, t.TempDir(), cfg, env...)
 			defer cleanup()
 			msg := mcpCallVirtualToolError(t, gateway, clickHouseTopName, map[string]any{"table_name": "job_runs"})
 			if test.name == "oidc_discovery" && !strings.Contains(msg, "requires an HTTPS request destination") {

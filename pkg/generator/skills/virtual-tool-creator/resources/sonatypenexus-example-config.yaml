@@ -116,14 +116,17 @@ backends:
     kind: upstream
     endpoint: ""               # Nexus Repository API base URL (e.g. https://nexus.example.com)
     enable_mcp_session_forward: true
+    # Authenticates this upstream API directly.
     auth:
       oidc:
         enabled: false
         discovery_url: ""
         client_id: ""
         client_secret: ""
+        # client_secret_env: UPSTREAM_OIDC_SECRET
         scopes: "openid"
       static:
+        # web_token_env: UPSTREAM_WEB_TOKEN
         web_token: ""
         web_token_file: ""
         cookie_token: ""
@@ -133,8 +136,10 @@ backends:
     kind: upstream
     endpoint: ""               # IQ Server REST API base URL (e.g. https://iq.example.com)
     enable_mcp_session_forward: false
+    # Authenticates this upstream API directly.
     auth:
       static:
+        # web_token_env: UPSTREAM_WEB_TOKEN
         web_token: ""          # IQ REST API user token (Base64 user:pass or API key)
         web_token_file: ""
       oidc:

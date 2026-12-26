@@ -73,7 +73,7 @@
   <text x="1132" y="576" class="body">Execute command + env + argv on the MCP Server host</text>
 
   <rect x="1110" y="648" width="188" height="82" rx="12" class="box" fill="#fff1db" stroke="#c0a16b"/>
-  <text x="1126" y="680" class="label">MCP Relay Proxy</text>
+  <text x="1126" y="680" class="label">MCP Relay Bridge</text>
   <text x="1126" y="708" class="body">Sandbox / VM</text>
   <rect x="1370" y="648" width="188" height="82" rx="12" class="box" fill="#fff1db" stroke="#c0a16b"/>
   <text x="1385" y="680" class="label">MCP Relay Server</text>

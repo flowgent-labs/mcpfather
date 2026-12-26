@@ -19,7 +19,7 @@ type StepKindDef struct {
 //  4. The schema generator picks this up automatically
 var StepKinds = []StepKindDef{
 	{Name: "call", Fields: []string{"tool", "parse", "args"}, Required: []string{"tool", "args"}, DefName: "CallSpec"},
-	{Name: "proxy", Fields: []string{"upstream", "relay", "transport", "via", "tool", "vars", "timeout", "max_response_bytes"}, Required: []string{"upstream", "tool"}, DefName: "ProxySpec", Description: "Call a fixed upstream MCP tool directly over Streamable HTTP or route tools/call via named MCP Relay proxies."},
+	{Name: "proxy", Fields: []string{"backend", "upstream", "relay", "transport", "via", "tool", "vars", "timeout", "max_response_bytes"}, DefName: "ProxySpec", Description: "Call an MCP tool through a named backend. The tool defaults to the virtual tool name."},
 	{Name: "http", Fields: []string{"upstream", "pool", "retry", "method", "path", "query", "headers", "body", "parse"}, Required: []string{"upstream", "method", "path"}, DefName: "HTTPSpec", Description: "HTTP steps return an object with body and headers fields. The body field contains the parsed or raw response body; headers contains response header values. Pool and retry reference named middleware policies; omitted references use built-in defaults."},
 	{Name: "command", Fields: []string{"shell", "backend", "upstream", "transport", "via", "command", "args", "timeout", "parse", "env", "working_dir", "output_mode", "output"}, Required: []string{"command"}, DefName: "CommandSpec", Description: "Execute a fixed executable with an argument array. backend selects a named command execution boundary. A delegated command is sent as a namespaced tools/call."},
 	{Name: "jq", Fields: []string{"from", "vars", "expr"}, Required: []string{"expr"}, DefName: "JQSpec"},

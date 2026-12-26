@@ -46,7 +46,7 @@ MCPFather 根据业务服务的 OpenAPI 文档生成 Go MCP Server，将单个 A
 | 生成器 | 筛选操作，生成处理器、运行时辅助代码、部署文件和客户端脚本 |
 | 生成的 MCP Server | 注册工具、解析上游配置并执行流水线 |
 | Agent | 发现工具并传入参数 |
-| MCP Relay Proxy / Server | 通过共享队列传递 JSON-RPC，执行宿主机批准的命令 |
+| MCP Relay Bridge / Server | 通过共享队列传递 JSON-RPC，执行宿主机批准的命令 |
 | TFS | 暂存文件，提供有效期内可重复使用的下载地址 |
 
 ### 3. 总体拓扑与调用阶段
@@ -157,7 +157,7 @@ virtual_tools:
 
 `command` 适合调用运维方批准的 CLI，例如只读诊断和日志导出。`spec.backend` 选择本地执行后端或委托给 Relay 的命令后端。委托调用统一发送带命名空间的 MCP `tools/call`，后端地址选择文件 Bridge 或独立 Relay 监听器。步骤省略 `spec.mode`。
 
-以下步骤读取前序 `pod` 步骤选中的 Pod。可将后端配置为 `upstream.mcp-relay-proxy.endpoint: http://127.0.0.1:8080/`。
+以下步骤读取前序 `pod` 步骤选中的 Pod。命令后端使用 `transport: relay-bridge`，Bridge 地址配置在 `backends.relay-bridge.endpoint`。
 
 ```yaml
 id: logs

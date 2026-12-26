@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -16,6 +17,18 @@ const (
 
 var proxyToolName = regexp.MustCompile(ProxyToolNamePattern)
 
+func (s StepSpec) ProxyBackend() string {
+	return cmp.Or(s.Backend, s.Upstream)
+}
+
+func (s StepSpec) ProxyTool(fallback string) (string, error) {
+	tool := cmp.Or(s.Tool, fallback)
+	if !proxyToolName.MatchString(tool) {
+		return "", fmt.Errorf("proxy tool names must match %s", ProxyToolNamePattern)
+	}
+	return tool, nil
+}
+
 func (s StepSpec) RelayBackend() string {
 	if s.Relay != "" {
 		return s.Relay
@@ -29,14 +42,15 @@ type ProxyClient interface {
 	CallUpstreamTool(ctx context.Context, upstream, transport, tool string, via []string, args map[string]any, maxResponseBytes int64) (map[string]any, error)
 }
 
-func validateRelayHops(transport string, via []string, separator NamespaceSeparator) error {
+// ValidateRelayHops checks configured namespace prefixes for a multi-hop Relay route.
+func ValidateRelayHops(transport string, via []string, separator NamespaceSeparator) error {
 	if len(via) > MaxRelayHops || len(via) != 0 && transport == "" {
-		return fmt.Errorf("spec.via requires a Relay entry and supports at most %d additional hops", MaxRelayHops)
+		return fmt.Errorf("via requires a Relay entry and supports at most %d additional hops", MaxRelayHops)
 	}
 	seen := map[string]bool{transport: true}
 	for _, hop := range via {
 		if !separator.ValidNamespace(hop) || seen[hop] {
-			return fmt.Errorf("spec.via must contain distinct fixed upstream names")
+			return fmt.Errorf("via must contain distinct fixed backend names")
 		}
 		seen[hop] = true
 	}
@@ -45,8 +59,11 @@ func validateRelayHops(transport string, via []string, separator NamespaceSepara
 
 // ProxyLimits validates a proxy step's fixed route and returns its effective limits.
 func (s StepSpec) ProxyLimits(separator NamespaceSeparator) (time.Duration, int64, error) {
-	if !separator.ValidNamespace(s.Upstream) {
-		return 0, 0, fmt.Errorf("proxy spec.upstream must be a fixed upstream name")
+	if !separator.ValidNamespace(s.ProxyBackend()) {
+		return 0, 0, fmt.Errorf("proxy spec.backend must be a fixed backend name")
+	}
+	if s.Backend != "" && (s.Upstream != "" || s.Relay != "" || s.Transport != "" || len(s.Via) != 0) {
+		return 0, 0, fmt.Errorf("proxy spec.backend cannot be combined with legacy upstream, relay, transport or via")
 	}
 	if s.Relay != "" && s.Transport != "" {
 		return 0, 0, fmt.Errorf("proxy spec.relay cannot be combined with legacy spec.transport")
@@ -55,11 +72,13 @@ func (s StepSpec) ProxyLimits(separator NamespaceSeparator) (time.Duration, int6
 	if relay != "" && !separator.ValidNamespace(relay) {
 		return 0, 0, fmt.Errorf("proxy spec.relay must be a fixed backend name")
 	}
-	if err := validateRelayHops(relay, s.Via, separator); err != nil {
+	if err := ValidateRelayHops(relay, s.Via, separator); err != nil {
 		return 0, 0, err
 	}
-	if !proxyToolName.MatchString(s.Tool) {
-		return 0, 0, fmt.Errorf("proxy spec.tool must be a fixed MCP tool name")
+	if s.Tool != "" || s.Backend == "" {
+		if _, err := s.ProxyTool(""); err != nil {
+			return 0, 0, err
+		}
 	}
 	timeout := s.Timeout
 	if timeout == "" {

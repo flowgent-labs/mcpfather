@@ -46,7 +46,7 @@ Uppercase MUST, MUST NOT, SHOULD, SHOULD NOT and MAY carry the meanings in [BCP 
 | Generator | Selects operations and emits handlers, runtime helpers, deployment files and a client script |
 | Generated server | Registers tools, resolves upstream configuration and executes pipelines |
 | Agent | Discovers tools and supplies inputs |
-| MCP Relay Proxy / Server | Carries JSON-RPC across the shared queue and runs host-approved commands |
+| MCP Relay Bridge / Server | Carries JSON-RPC across the shared queue and runs host-approved commands |
 | TFS | Stages files and serves reusable, time-limited download URLs |
 
 ### 3. Topology and call phases
@@ -157,7 +157,7 @@ virtual_tools:
 
 Use `command` for an operator-approved CLI, such as a read-only diagnostic or log export. `spec.backend` selects a local execution boundary or a command backend delegated to Relay. Omit `spec.mode`. The backend endpoint selects either the file Bridge or the standalone Relay listener. Both receive MCP `tools/call`. Keep the argv template in the virtual tool.
 
-This step reads logs for a Pod selected by an earlier step with ID `pod`. The `command-exec` backend delegates to the `mcp-relay-proxy` backend, whose endpoint is `http://127.0.0.1:8080/`.
+This step reads logs for a Pod selected by an earlier step with ID `pod`. The `command-exec` backend delegates to the `relay-bridge` backend, through its `transport: relay-bridge`. The Bridge endpoint is `http://127.0.0.1:8080/`.
 
 ```yaml
 id: logs
@@ -223,9 +223,9 @@ Inline output includes `stdout`, `stderr` and `exit_code`. MCPFather matches the
 
 ### Core request flow
 
-OpenCode, Claude Code and Codex send `tools/call` to MCPFather. A virtual tool can advertise `namespace__tool`, with the public namespace independent of its execution target. MCPFather validates the input and resolves the command or upstream arguments. A Relay-bound step sends another `tools/call` with a configured backend prefix. The optional file-based Relay Proxy forwards the packet unchanged through the shared mailbox. A Direct Relay receives the same packet over Streamable HTTP.
+OpenCode, Claude Code and Codex send `tools/call` to MCPFather. A virtual tool can advertise `namespace__tool`, with the public namespace independent of its execution backend. MCPFather validates the input and resolves the command or upstream arguments. Both command and proxy steps select the route with `spec.backend`. A backend delegated to Relay sends another `tools/call` with that backend's namespace prefix. The file Bridge forwards the packet unchanged through the shared mailbox. A network Relay receives the same packet over Streamable HTTP.
 
-Relay Server splits the name at the first configured separator and dispatches it through its backend table. For an upstream, it strips that prefix and invokes the configured MCP tool. For a relay backend, it strips the prefix and forwards to another Relay. For a command backend, it validates the local execution boundary before invoking the program. The response follows the same path by request ID.
+Relay Server splits the name at the first configured separator and dispatches it through its backend table. For an upstream, it strips that prefix and uses the remaining name as the MCP tool name. For a relay backend, it strips the prefix and forwards to another Relay. For a command backend, it validates the local execution boundary before invoking the program. The response follows the same path by request ID.
 
 ### Namespaces and interoperability
 

@@ -306,7 +306,7 @@ virtual_tools:
 
 Pipeline kinds: `call`, `proxy`, `http`, `command`, `jq`, `foreach`, `emit`, `return`.
 
-A `proxy` step invokes a fixed upstream MCP tool by name. Define named targets and Relay endpoints in `backends`. Set `spec.relay` to the first Relay Proxy entry and optionally set `spec.via` for additional hops. Configure each downstream hop and the final MCP destination in that Relay host’s `relayer.server.backends` map. Omit `relay` for direct Streamable HTTP. Define the public tool and validated `input_schema` in `virtual_tools`. See the shipped `clickhouse-proxy-example-config.yaml`.
+A `proxy` step calls a named MCP backend using `spec.backend`. Set its HTTP(S) `endpoint` and use `transport: local` for a direct connection or name a Relay backend. Additional Relay namespaces go in `via`. The outgoing tool defaults to the virtual tool name, and `spec.tool` can select a different upstream name. A `command` backend also selects its execution route with `transport`. See the shipped `clickhouse-proxy-example-config.yaml`.
 
 ## Agent Integration
 

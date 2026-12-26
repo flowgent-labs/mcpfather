@@ -118,12 +118,12 @@ type commandITTransport struct {
 	client *http.Client
 }
 
-const exampleRelayUpstream = "mcp-relay-proxy"
+const exampleRelayUpstream = "relay-bridge"
 
 func exampleRelayBackends(endpoint string) map[string]map[string]string {
 	return map[string]map[string]string{
 		exampleRelayUpstream:           {"kind": "relay", "endpoint": endpoint},
-		pipeline.DefaultCommandBackend: {"kind": "command", "endpoint": exampleRelayUpstream},
+		pipeline.DefaultCommandBackend: {"kind": "command", "transport": exampleRelayUpstream},
 	}
 }
 

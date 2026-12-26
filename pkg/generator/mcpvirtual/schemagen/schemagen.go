@@ -196,9 +196,38 @@ func structToDef(t reflect.Type, defs Schema, renames map[string]string) Schema 
 	if len(required) > 0 {
 		schema["required"] = strSliceToIface(required)
 	}
+	if t.Name() == "UpstreamEntryConfig" {
+		addBackendConstraints(schema, props)
+	}
 
 	defs[name] = schema
 	return ref("#/$defs/" + name)
+}
+
+func addBackendConstraints(schema, props Schema) {
+	props["kind"] = Schema{"type": "string", "enum": []string{"upstream", "relay", "command"}}
+	props["transport"] = Schema{
+		"type": "string", "pattern": pipeline.NamedUpstreamPattern,
+		"description": "local or the name of a kind: relay backend.",
+	}
+	kindIs := func(kind string) Schema {
+		return Schema{"required": []string{"kind"}, "properties": Schema{"kind": Schema{"const": kind}}}
+	}
+	hasEndpoint := Schema{"anyOf": []Schema{{"required": []string{"endpoint"}}, {"required": []string{"url"}}}}
+	noPermissions := Schema{"not": Schema{"required": []string{"permissions"}}}
+	noTransport := Schema{"not": Schema{"required": []string{"transport"}}}
+	noLocalCredentials := Schema{"not": Schema{"anyOf": []Schema{
+		{"required": []string{"auth"}}, {"required": []string{"tls"}},
+	}}}
+	schema["allOf"] = []Schema{
+		{"if": kindIs("relay"), "then": Schema{"allOf": []Schema{hasEndpoint, noPermissions, noTransport}}},
+		{"if": kindIs("upstream"), "then": Schema{"allOf": []Schema{hasEndpoint, noPermissions}}},
+		{"if": kindIs("command"), "then": Schema{
+			"required": []string{"transport"},
+			"if":       Schema{"properties": Schema{"transport": Schema{"const": "local"}}},
+			"then":     Schema{"allOf": []Schema{noLocalCredentials, {"not": hasEndpoint}}},
+		}},
+	}
 }
 
 func namespaceSeparatorSchema(legacy bool) Schema {
@@ -318,13 +347,24 @@ func buildKindSpec(specType reflect.Type, sk pipeline.StepKindDef, defs Schema, 
 		addRelayHopConstraints(schema, props)
 		addCommandConstraints(schema, defs, renames)
 	case "proxy":
-		props["upstream"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern}
+		props["backend"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern}
+		props["upstream"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern, "deprecated": true}
 		addRelayHopConstraints(schema, props)
-		props["relay"] = props["transport"]
+		props["relay"] = Schema{"type": "string", "pattern": pipeline.NamedUpstreamPattern}
+		for _, key := range []string{"relay", "transport", "via"} {
+			props[key].(Schema)["deprecated"] = true
+		}
 		delete(schema, "dependentRequired")
-		schema["not"] = Schema{"required": []string{"relay", "transport"}}
-		schema["if"] = Schema{"required": []string{"via"}}
-		schema["then"] = Schema{"anyOf": []Schema{{"required": []string{"relay"}}, {"required": []string{"transport"}}}}
+		schema["oneOf"] = []Schema{
+			{"required": []string{"backend"}, "not": Schema{"anyOf": []Schema{
+				{"required": []string{"upstream"}}, {"required": []string{"relay"}}, {"required": []string{"transport"}}, {"required": []string{"via"}},
+			}}},
+			{"required": []string{"upstream", "tool"}, "not": Schema{"anyOf": []Schema{
+				{"required": []string{"backend"}}, {"required": []string{"relay", "transport"}},
+			}}, "if": Schema{"required": []string{"via"}}, "then": Schema{"anyOf": []Schema{
+				{"required": []string{"relay"}}, {"required": []string{"transport"}},
+			}}},
+		}
 		props["tool"] = Schema{"type": "string", "pattern": pipeline.ProxyToolNamePattern}
 		props["timeout"] = Schema{"type": "string", "minLength": 1, "default": pipeline.ProxyDefaultTimeout}
 		props["max_response_bytes"] = Schema{"type": "integer", "minimum": 1, "default": pipeline.ProxyDefaultMaxResponseBytes}

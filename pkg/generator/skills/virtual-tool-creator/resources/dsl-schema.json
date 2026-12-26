@@ -1,5 +1,29 @@
 {
   "$defs": {
+    "BackendTLSConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "ca_cert": {
+          "type": "string"
+        },
+        "client_cert": {
+          "type": "string"
+        },
+        "client_key": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "server_name": {
+          "type": "string"
+        },
+        "verify": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "CallSpec": {
       "additionalProperties": false,
       "properties": {
@@ -88,6 +112,30 @@
           "required": [
             "path"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "CommandPermissions": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prefix_envs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -685,25 +733,90 @@
     },
     "ProxySpec": {
       "additionalProperties": false,
-      "description": "Call a fixed upstream MCP tool directly over Streamable HTTP or route tools/call via named MCP Relay proxies.",
-      "if": {
-        "required": [
-          "via"
-        ]
-      },
-      "not": {
-        "required": [
-          "relay",
-          "transport"
-        ]
-      },
+      "description": "Call an MCP tool through a named backend. The tool defaults to the virtual tool name.",
+      "oneOf": [
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "upstream"
+                ]
+              },
+              {
+                "required": [
+                  "relay"
+                ]
+              },
+              {
+                "required": [
+                  "transport"
+                ]
+              },
+              {
+                "required": [
+                  "via"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "backend"
+          ]
+        },
+        {
+          "if": {
+            "required": [
+              "via"
+            ]
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "backend"
+                ]
+              },
+              {
+                "required": [
+                  "relay",
+                  "transport"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "upstream",
+            "tool"
+          ],
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "relay"
+                ]
+              },
+              {
+                "required": [
+                  "transport"
+                ]
+              }
+            ]
+          }
+        }
+      ],
       "properties": {
+        "backend": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
         "max_response_bytes": {
           "default": 1048576,
           "minimum": 1,
           "type": "integer"
         },
         "relay": {
+          "deprecated": true,
           "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
         },
@@ -717,10 +830,12 @@
           "type": "string"
         },
         "transport": {
+          "deprecated": true,
           "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
         },
         "upstream": {
+          "deprecated": true,
           "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
         },
@@ -729,7 +844,9 @@
           "type": "object"
         },
         "via": {
+          "deprecated": true,
           "items": {
+            "deprecated": true,
             "pattern": "^[A-Za-z0-9_-]+$",
             "type": "string"
           },
@@ -737,24 +854,6 @@
           "type": "array",
           "uniqueItems": true
         }
-      },
-      "required": [
-        "upstream",
-        "tool"
-      ],
-      "then": {
-        "anyOf": [
-          {
-            "required": [
-              "relay"
-            ]
-          },
-          {
-            "required": [
-              "transport"
-            ]
-          }
-        ]
       },
       "type": "object"
     },
@@ -914,10 +1013,16 @@
         "cookie_token": {
           "type": "string"
         },
+        "cookie_token_env": {
+          "type": "string"
+        },
         "cookie_token_file": {
           "type": "string"
         },
         "web_token": {
+          "type": "string"
+        },
+        "web_token_env": {
           "type": "string"
         },
         "web_token_file": {
@@ -1122,6 +1227,149 @@
     },
     "UpstreamEntryConfig": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "relay"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "endpoint"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "url"
+                    ]
+                  }
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "permissions"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "transport"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "upstream"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "endpoint"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "url"
+                    ]
+                  }
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "permissions"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "if": {
+              "properties": {
+                "transport": {
+                  "const": "local"
+                }
+              }
+            },
+            "required": [
+              "transport"
+            ],
+            "then": {
+              "allOf": [
+                {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "auth"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "tls"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "endpoint"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "url"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
       "properties": {
         "allow_executables": {
           "items": {
@@ -1148,7 +1396,15 @@
           "type": "integer"
         },
         "kind": {
+          "enum": [
+            "upstream",
+            "relay",
+            "command"
+          ],
           "type": "string"
+        },
+        "permissions": {
+          "$ref": "#/$defs/CommandPermissions"
         },
         "prefix_envs": {
           "items": {
@@ -1159,11 +1415,28 @@
         "relay_protocol": {
           "type": "string"
         },
+        "strip_meta": {
+          "type": "boolean"
+        },
         "timeout": {
+          "type": "string"
+        },
+        "tls": {
+          "$ref": "#/$defs/BackendTLSConfig"
+        },
+        "transport": {
+          "description": "local or the name of a kind: relay backend.",
+          "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
         },
         "url": {
           "type": "string"
+        },
+        "via": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -1184,6 +1457,9 @@
           "type": "string"
         },
         "client_secret": {
+          "type": "string"
+        },
+        "client_secret_env": {
           "type": "string"
         },
         "client_secret_file": {

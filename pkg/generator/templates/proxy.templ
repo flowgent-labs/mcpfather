@@ -19,48 +19,59 @@ import (
 	"{{.ModuleName}}/pkg/mcpvirtual/pipeline"
 )
 
-func proxyEndpoint(upstream string) (string, error) {
-	endpoint := GetNamedUpstreamEndpoint(upstream)
-	uri, err := url.Parse(endpoint)
-	if err != nil || (uri.Scheme != "http" && uri.Scheme != "https") || uri.Hostname() == "" || uri.User != nil || uri.Fragment != "" {
-		return "", fmt.Errorf("upstream.%s.endpoint must be an absolute HTTP or HTTPS MCP endpoint", upstream)
+type proxyRoute struct {
+	endpoint  string
+	backend   string
+	namespace string
+	via       []string
+	connect   *url.URL
+	relay     string
+}
+
+func resolveProxyRoute(upstream, relay string, via []string) (proxyRoute, error) {
+	cfg := GetConfig()
+	if cfg == nil {
+		return proxyRoute{}, fmt.Errorf("proxy backends are not configured")
 	}
-	return endpoint, nil
+	target := cfg.Upstream[upstream]
+	if target.Kind == "command" || target.Kind == "relay" && relay == "" {
+		return proxyRoute{}, fmt.Errorf("proxy backend %q requires an MCP upstream", upstream)
+	}
+	if relay == "" && target.Transport != pipeline.CommandLocalRoute {
+		relay, via = target.Transport, target.Via
+	}
+	if relay == "" {
+		if !validBackendURL(target.Endpoint) {
+			return proxyRoute{}, fmt.Errorf("proxy backend %q requires an HTTP(S) endpoint", upstream)
+		}
+		return proxyRoute{endpoint: target.Endpoint, backend: upstream}, nil
+	}
+	hop := cfg.Upstream[relay]
+	if !validBackendURL(hop.Endpoint) {
+		return proxyRoute{}, fmt.Errorf("proxy Relay %q requires an HTTP(S) endpoint", relay)
+	}
+	if hop.RelayProtocol != "connect" {
+		if err := validateRPCTargetAuth(target); err != nil {
+			return proxyRoute{}, err
+		}
+		return proxyRoute{endpoint: hop.Endpoint, backend: relay, namespace: upstream, via: via}, nil
+	}
+	endpoint := target.Endpoint
+	uri, err := url.Parse(endpoint)
+	if err != nil || !validBackendURL(endpoint) || uri.Scheme != "https" || len(via) != 0 {
+		return proxyRoute{}, fmt.Errorf("relay_protocol: connect requires an HTTPS upstream endpoint and uses the configured proxy topology")
+	}
+	proxyURL, _ := url.Parse(hop.Endpoint)
+	return proxyRoute{endpoint: endpoint, backend: upstream, connect: proxyURL, relay: relay}, nil
 }
 
 func (c *NamedUpstreamHTTPClient) ValidateProxyUpstream(upstream, relay string, via []string) error {
-	if relay == "" {
-		_, err := proxyEndpoint(upstream)
-		return err
-	}
-	if _, err := proxyEndpoint(relay); err != nil {
-		return err
-	}
-	if GetConfig().Upstream[relay].RelayProtocol == "connect" {
-		endpoint, err := proxyEndpoint(upstream)
-		if err != nil {
-			return err
-		}
-		target, err := url.Parse(endpoint)
-		if err != nil || target.Scheme != "https" || len(via) != 0 {
-			return fmt.Errorf("relay_protocol: connect requires an HTTPS upstream endpoint and uses the configured proxy topology")
-		}
-	}
-	return nil
+	_, err := resolveProxyRoute(upstream, relay, via)
+	return err
 }
 
 func (c *NamedUpstreamHTTPClient) CallUpstreamTool(ctx context.Context, upstream, relay, tool string, via []string, args map[string]any, maxResponseBytes int64) (map[string]any, error) {
-	if err := c.ValidateProxyUpstream(upstream, relay, via); err != nil {
-		return nil, err
-	}
-	backend := upstream
-	routeTool := tool
-	connect := relay != "" && GetConfig().Upstream[relay].RelayProtocol == "connect"
-	if relay != "" && !connect {
-		backend = relay
-		routeTool = pipeline.NamespaceSeparatorFromContext(ctx).Route(via, upstream, tool)
-	}
-	endpoint, err := proxyEndpoint(backend)
+	route, err := resolveProxyRoute(upstream, relay, via)
 	if err != nil {
 		return nil, err
 	}
@@ -68,45 +79,29 @@ func (c *NamedUpstreamHTTPClient) CallUpstreamTool(ctx context.Context, upstream
 	if err != nil {
 		return nil, err
 	}
-	httpClient := *pool
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	authClient := *oidcHTTPClient
-	if connect {
-		proxyURL, err := url.Parse(GetNamedUpstreamEndpoint(relay))
-		if err != nil {
-			return nil, err
-		}
-		proxyTransport := pool.Transport.(*http.Transport).Clone()
-		proxyTransport.Proxy = func(req *http.Request) (*url.URL, error) {
-			if req.URL.Scheme != "https" {
-				return nil, fmt.Errorf("relay_protocol: connect requires an HTTPS request destination")
-			}
-			return proxyURL, nil
-		}
-		defer proxyTransport.CloseIdleConnections()
-		httpClient.Transport = proxyTransport
-		authClient.Transport = proxyTransport
-	}
-	token, err := getUpstreamTokenWithClient(ctx, backend, &authClient)
+	httpClient, authClient, closeIdle := backendRouteClients(pool, route.backend, route.connect, route.relay)
+	defer closeIdle()
+	token, err := getUpstreamTokenWithClient(ctx, route.backend, authClient)
 	if err != nil {
 		return nil, err
 	}
-	header, value := backendCredential(backend, token)
-	cookie, _ := staticUpstreamCookie(GetConfig().Upstream[backend].Auth.Static)
+	header, value := backendCredential(route.backend, token)
+	cookie := backendCookie(route.backend)
 	httpClient.Transport = proxyRoundTripper{
 		base: httpClient.Transport, authHeader: header, authorization: value, cookie: cookie, maxBytes: maxResponseBytes,
 	}
-	stream, err := transport.NewStreamableHTTP(endpoint, transport.WithHTTPBasicClient(&httpClient))
+	stream, err := transport.NewStreamableHTTP(route.endpoint, transport.WithHTTPBasicClient(httpClient))
 	if err != nil {
 		return nil, err
 	}
 	wire := proxyMCPTransport{stream}
 	defer wire.Close()
-	if relay == "" || connect {
+	if route.namespace == "" {
 		if err := initializeProxyClient(ctx, wire); err != nil {
 			return nil, fmt.Errorf("MCP upstream %q initialize: %w", upstream, err)
 		}
 	}
+	routeTool := pipeline.NamespaceSeparatorFromContext(ctx).Route(route.via, route.namespace, tool)
 	result, err := wire.SendRequest(ctx, transport.JSONRPCRequest{
 		JSONRPC: mcp.JSONRPC_VERSION,
 		ID: mcp.NewRequestId(uuid.NewString()),
@@ -114,7 +109,7 @@ func (c *NamedUpstreamHTTPClient) CallUpstreamTool(ctx context.Context, upstream
 		Params: mcp.CallToolParams{Name: routeTool, Arguments: args},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("MCP tool %q through backend %q: %w", routeTool, backend, err)
+		return nil, fmt.Errorf("MCP tool %q through backend %q: %w", routeTool, route.backend, err)
 	}
 	return proxyResult(result.Result, upstream, tool)
 }

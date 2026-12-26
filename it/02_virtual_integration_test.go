@@ -4082,8 +4082,9 @@ func TestDSLSchema_ShippedVirtualToolConfigs(t *testing.T) {
 							t.Errorf("command step %q must use backend", step.ID)
 						}
 					case "proxy":
-						if step.Spec.Transport != "" {
-							t.Errorf("proxy step %q must use relay instead of transport", step.ID)
+						spec := step.Spec
+						if spec.Backend == "" || spec.Upstream != "" || spec.Relay != "" || spec.Transport != "" || len(spec.Via) != 0 {
+							t.Errorf("proxy step %q must select its route with backend", step.ID)
 						}
 					case "foreach":
 						checkSteps(step.Spec.Pipeline)

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"{{.ModuleName}}/pkg/mcpconfig"
+	"{{.ModuleName}}/pkg/mcpvirtual/permission"
 	"{{.ModuleName}}/pkg/mcpvirtual/pipeline"
 )
 
@@ -95,49 +97,16 @@ func validateBackends(cfg *Config, configured map[string]any) error {
 		}
 		if backend.Auth.Header != "" {
 			switch http.CanonicalHeaderKey(backend.Auth.Header) {
-			case "Host", "Content-Type", "Accept", "Content-Length", "Mcp-Session-Id", "Mcp-Protocol-Version", "Connection":
+			case "Host", "Content-Type", "Accept", "Content-Length", "Mcp-Session-Id", "Mcp-Protocol-Version", "Connection", "Proxy-Authorization", "Transfer-Encoding":
 				return fmt.Errorf("backend %q authentication header conflicts with the transport", name)
 			}
 		}
 		if backend.RelayProtocol != "" && backend.RelayProtocol != "connect" {
 			return fmt.Errorf("unsupported upstream.%s.relay_protocol %q", name, backend.RelayProtocol)
 		}
-		switch backend.Kind {
-		case "upstream", "relay":
-			if name == "default" && backend.Kind == "upstream" && backend.Endpoint == "" && !backend.Auth.OIDC.Enabled {
-				backend.Endpoint = defaultUpstreamEndpoint
-			}
-			// An explicitly blank endpoint is a placeholder for an optional API.
-			// It remains unavailable to callers until an endpoint is configured.
-			entry, _ := configured[name].(map[string]any)
-			declaredEndpoint, declared := entry["endpoint"].(string)
-			optional := backend.Kind == "upstream" && !backend.Auth.OIDC.Enabled &&
-				backend.Endpoint == "" && declared && declaredEndpoint == ""
-			if !optional && !validBackendURL(backend.Endpoint) {
-				if backend.Auth.OIDC.Enabled && backend.Endpoint == "" {
-					return fmt.Errorf("OIDC requires an explicit upstream.%s.endpoint", name)
-				}
-				return fmt.Errorf("backend %q requires an HTTP(S) endpoint", name)
-			}
-			if backend.AllowExecutables != nil || backend.PrefixEnvs != nil || backend.FileMaxBytes != 0 {
-				return fmt.Errorf("backend %q: execution boundaries require kind command", name)
-			}
-		case "command":
-			if backend.Endpoint == "" {
-				if backend.AllowExecutables == nil {
-					return fmt.Errorf("backend %q: local command requires allow_executables", name)
-				}
-			} else {
-				delegate, exists := cfg.Upstream[backend.Endpoint]
-				if !validBackendURL(backend.Endpoint) && (!exists || delegate.Kind != "relay") {
-					return fmt.Errorf("backend %q: command endpoint must be an HTTP(S) URL or relay backend", name)
-				}
-				if backend.AllowExecutables != nil || backend.PrefixEnvs != nil || backend.FileMaxBytes != 0 {
-					return fmt.Errorf("backend %q: delegated command cannot define local execution boundaries", name)
-				}
-			}
-		default:
-			return fmt.Errorf("backend %q: unsupported kind %q", name, backend.Kind)
+		entry, _ := configured[name].(map[string]any)
+		if err := validateBackendRoute(cfg, name, &backend, entry, separator); err != nil {
+			return fmt.Errorf("backend %q: %w", name, err)
 		}
 		if backend.Timeout != "" {
 			if timeout, err := time.ParseDuration(backend.Timeout); err != nil || timeout <= 0 {
@@ -148,7 +117,7 @@ func validateBackends(cfg *Config, configured map[string]any) error {
 			return fmt.Errorf("backend %q requires a positive file_max_bytes", name)
 		}
 		if backend.Auth.OIDC.Enabled {
-			if !validBackendURL(backend.Endpoint) || name == "default" && backend.Endpoint == defaultUpstreamEndpoint {
+			if name == "default" && backend.Endpoint == defaultUpstreamEndpoint {
 				return fmt.Errorf("OIDC requires an explicit upstream.%s.endpoint", name)
 			}
 			switch backend.Auth.OIDC.AuthMethod {
@@ -161,6 +130,114 @@ func validateBackends(cfg *Config, configured map[string]any) error {
 	}
 	cfg.Backends = maps.Clone(cfg.Upstream)
 	return nil
+}
+
+func validateBackendRoute(cfg *Config, name string, backend *UpstreamEntryConfig, entry map[string]any, separator pipeline.NamespaceSeparator) error {
+	local := backend.Transport == pipeline.CommandLocalRoute
+	delegate := cfg.Upstream[backend.Transport]
+	namedRelay := backend.Transport != "" && !local
+	connect := namedRelay && delegate.RelayProtocol == "connect"
+	if namedRelay && delegate.Kind != "relay" {
+		return fmt.Errorf("transport %q must reference a kind: relay backend", backend.Transport)
+	}
+	if backend.RelayProtocol != "" && backend.Kind != "relay" {
+		return fmt.Errorf("relay_protocol requires kind relay")
+	}
+	if namedRelay && !connect {
+		if err := validateRPCTargetAuth(*backend); err != nil {
+			return err
+		}
+	}
+
+	tlsEndpoint := backend.Endpoint
+	switch backend.Kind {
+	case "relay", "upstream":
+		_, transportSet := entry["transport"]
+		if backend.Kind == "relay" && (transportSet || backend.Transport != "") {
+			return fmt.Errorf("relay backends cannot define transport")
+		}
+		_, permissionsSet := entry["permissions"]
+		if permissionsSet || backend.Permissions != nil || backend.AllowExecutables != nil || backend.PrefixEnvs != nil || backend.FileMaxBytes != 0 {
+			return fmt.Errorf("execution boundaries require kind command")
+		}
+		if name == "default" && backend.Kind == "upstream" && backend.Endpoint == "" && !backend.Auth.OIDC.Enabled && !namedRelay {
+			backend.Endpoint = defaultUpstreamEndpoint
+			tlsEndpoint = backend.Endpoint
+		}
+		// Existing examples use an explicitly blank address for optional APIs.
+		declaredEndpoint, declared := entry["endpoint"].(string)
+		optional := backend.Kind == "upstream" && backend.Transport == "" && backend.TLS == nil &&
+			!backend.Auth.OIDC.Enabled && backend.Endpoint == "" && declared && declaredEndpoint == ""
+		if !optional && !validBackendURL(backend.Endpoint) {
+			if backend.Auth.OIDC.Enabled && backend.Endpoint == "" && name == "default" {
+				return fmt.Errorf("OIDC requires an explicit upstream.%s.endpoint", name)
+			}
+			return fmt.Errorf("endpoint must be an absolute HTTP(S) URL")
+		}
+	case "command":
+		if backend.Transport == "" {
+			return fmt.Errorf("command requires transport: local or a named Relay")
+		}
+		if !connect && backend.Endpoint != "" {
+			return fmt.Errorf("command endpoint is reserved for CONNECT transport")
+		}
+		if local {
+			_, authSet := entry["auth"]
+			_, tlsSet := entry["tls"]
+			if backend.TLS != nil || backend.Auth != (UpstreamAuthConfig{}) || authSet || tlsSet {
+				return fmt.Errorf("local command cannot define auth or TLS")
+			}
+			if backend.AllowExecutables == nil && (backend.Permissions == nil || backend.Permissions.Allow == nil) {
+				return fmt.Errorf("local command requires permissions.allow or allow_executables")
+			}
+		} else if !connect {
+			tlsEndpoint = delegate.Endpoint
+		}
+		if _, err := compileCommandBackendPermissions(backend.Permissions); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unsupported kind %q", backend.Kind)
+	}
+	if connect {
+		u, err := url.Parse(backend.Endpoint)
+		if err != nil || !validBackendURL(backend.Endpoint) || u.Scheme != "https" || len(backend.Via) != 0 {
+			return fmt.Errorf("CONNECT transport requires an HTTPS endpoint and uses the configured proxy topology")
+		}
+	}
+	relay := ""
+	if namedRelay {
+		relay = backend.Transport
+	}
+	if err := pipeline.ValidateRelayHops(relay, backend.Via, separator); err != nil {
+		return err
+	}
+	tlsConfig, err := backend.TLS.Build(tlsEndpoint)
+	if err != nil {
+		return err
+	}
+	backend.TLSConfig = tlsConfig
+	return nil
+}
+
+func validateRPCTargetAuth(backend UpstreamEntryConfig) error {
+	if backend.Auth.Configured() || backend.TLS.Customized() {
+		return fmt.Errorf("RPC relay target TLS and credentials belong in relayer.backends; configure the channel on the relay backend")
+	}
+	return nil
+}
+
+func compileCommandBackendPermissions(config *mcpconfig.CommandPermissions) (*pipeline.CommandPolicy, error) {
+	if config == nil {
+		return nil, nil
+	}
+	rules, err := permission.Compile(permission.Config{
+		PrefixEnvs: config.PrefixEnvs, Allow: config.Allow, Deny: config.Deny,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("permissions: %w", err)
+	}
+	return &pipeline.CommandPolicy{Rules: rules, RequireAllow: config.Allow != nil}, nil
 }
 
 func backendNamespaceSeparator() pipeline.NamespaceSeparator {
@@ -191,11 +268,36 @@ func backendCredential(upstream, token string) (header, value string) {
 	return header, FormatAuthorizationHeader(token)
 }
 
+func backendCookie(name string) string {
+	if cfg := GetConfig(); cfg != nil {
+		cookie, _ := staticUpstreamCookie(cfg.Upstream[name].Auth.Static)
+		return cookie
+	}
+	return ""
+}
+
 func relayNamespace(backend string) string {
 	if cfg := GetConfig(); cfg != nil && cfg.Upstream[backend].Kind == "relay" {
 		return backend
 	}
 	return ""
+}
+
+func backendStripMeta(name string) bool {
+	if cfg := GetConfig(); cfg != nil {
+		if strip := cfg.Upstream[name].StripMeta; strip != nil {
+			return *strip
+		}
+	}
+	return true
+}
+
+func backendRequiresProxy(name string) bool {
+	if cfg := GetConfig(); cfg != nil {
+		transport := cfg.Upstream[name].Transport
+		return transport != "" && transport != pipeline.CommandLocalRoute
+	}
+	return false
 }
 
 func (c *NamedUpstreamHTTPClient) ResolveCommandBackend(spec pipeline.CommandSpec) (pipeline.CommandSpec, error) {
@@ -219,34 +321,44 @@ func (c *NamedUpstreamHTTPClient) ResolveCommandBackend(spec pipeline.CommandSpe
 			spec.Timeout = backend.Timeout
 		}
 	}
-	if backend.Endpoint != "" {
-		spec.Transport = backend.Endpoint
-		if validBackendURL(backend.Endpoint) {
-			spec.Transport = spec.Backend
+	var err error
+	spec.Permissions, err = compileCommandBackendPermissions(backend.Permissions)
+	if err != nil {
+		return spec, err
+	}
+	if backend.Transport != pipeline.CommandLocalRoute {
+		if len(backend.Via) != 0 {
+			if len(spec.Via) != 0 {
+				return spec, fmt.Errorf("spec.via conflicts with backend %q via", spec.Backend)
+			}
+			spec.Via = backend.Via
 		}
-		return spec, nil
+		spec.Transport = spec.Backend
+	} else {
+		spec.DirectTFS = true
 	}
 
-	spec.DirectTFS = true
 	executable := filepath.Base(spec.Command)
-	if !slices.Contains(backend.AllowExecutables, executable) {
+	if backend.AllowExecutables != nil && !slices.Contains(backend.AllowExecutables, executable) {
 		return spec, fmt.Errorf("command %q is outside backend %q allow_executables", executable, spec.Backend)
 	}
-	for name := range spec.Env {
-		if !slices.ContainsFunc(backend.PrefixEnvs, func(allowed string) bool {
-			if strings.HasSuffix(allowed, "_") || strings.HasSuffix(allowed, "*") {
-				return strings.HasPrefix(name, strings.TrimSuffix(allowed, "*"))
+	if backend.Permissions == nil && backend.Transport == pipeline.CommandLocalRoute || backend.PrefixEnvs != nil {
+		for name := range spec.Env {
+			if !slices.ContainsFunc(backend.PrefixEnvs, func(allowed string) bool {
+				if strings.HasSuffix(allowed, "_") || strings.HasSuffix(allowed, "*") {
+					return strings.HasPrefix(name, strings.TrimSuffix(allowed, "*"))
+				}
+				return name == allowed
+			}) {
+				return spec, fmt.Errorf("environment variable %q is outside backend %q prefix_envs", name, spec.Backend)
 			}
-			return name == allowed
-		}) {
-			return spec, fmt.Errorf("environment variable %q is outside backend %q prefix_envs", name, spec.Backend)
 		}
 	}
 	normalized, _, err := spec.Normalize()
 	if err != nil {
 		return spec, err
 	}
-	if normalized.Output.Mode == "file" {
+	if normalized.Output.Mode == "file" && (spec.DirectTFS || backend.FileMaxBytes != 0) {
 		max := backend.FileMaxBytes
 		if max == 0 {
 			max = pipeline.CommandFileMaxBytes

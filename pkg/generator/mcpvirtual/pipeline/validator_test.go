@@ -4,8 +4,34 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flowgent-labs/mcpfather/pkg/generator/mcpvirtual/permission"
 	"gopkg.in/yaml.v3"
 )
+
+func TestLocalCommandPermissions(t *testing.T) {
+	policy, err := permission.Compile(permission.Config{
+		PrefixEnvs: []string{"KUBE_"},
+		Allow:      []string{"Bash(cat *)", "WebFetch(domain:github.com)"},
+		Deny:       []string{"Read(./.env)"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := CommandSpec{
+		Command: "cat", Shell: "bash", Backend: "command-local", WorkingDir: t.TempDir(),
+		Env: map[string]string{"KUBE_CONTEXT": "fixture"}, Permissions: &CommandPolicy{Rules: policy, RequireAllow: true},
+	}
+	if err := spec.Authorize([]string{"notes.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Authorize([]string{".env"}); err == nil {
+		t.Fatal("expected a denied file operand")
+	}
+	spec.Env["OTHER_CONTEXT"] = "fixture"
+	if err := spec.Authorize([]string{"notes.txt"}); err == nil {
+		t.Fatal("expected a denied environment variable")
+	}
+}
 
 func TestCommandBackendYAML(t *testing.T) {
 	for _, test := range []struct{ name, selector string }{
@@ -99,6 +125,10 @@ func TestValidate_CallMissingArgs(t *testing.T) {
 func TestValidate_ProxyRouteAndLimits(t *testing.T) {
 	invalidLimit := int64(0)
 	for _, spec := range []StepSpec{
+		{Backend: "$input.backend"},
+		{Backend: "clickhouse", Upstream: "clickhouse"},
+		{Backend: "clickhouse", Relay: "west"},
+		{Backend: "clickhouse", Via: []string{"west"}},
 		{Upstream: "$input.upstream", Tool: "run_query"},
 		{Upstream: "clickhouse", Transport: "$input.transport", Tool: "run_query"},
 		{Upstream: "clickhouse", Tool: "$input.tool"},

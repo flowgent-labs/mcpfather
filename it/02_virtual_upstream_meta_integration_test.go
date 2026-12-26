@@ -61,7 +61,7 @@ virtual_tools:
 	defer cleanup()
 
 	t.Run("generated unit tests", func(t *testing.T) {
-		cmd := exec.Command("go", "test", "-count=1", "./pkg/helpers", "-run", "^Test(MarshalUpstreamJSON|NamedBackendCompatibility|NamespaceSeparatorSettings|ProxyCONNECTCarriesOIDCAndMCP)$")
+		cmd := exec.Command("go", "test", "-count=1", "./pkg/helpers", "-run", "^Test(MarshalUpstreamJSON|NamedBackendCompatibility|BackendTransportValidation|NamespaceSeparatorSettings|ProxyCONNECTCarriesOIDCAndMCP)$")
 		cmd.Dir = project
 		cmd.Env = append(os.Environ(), testBuildEnv(t)...)
 		if out, err := cmd.CombinedOutput(); err != nil {

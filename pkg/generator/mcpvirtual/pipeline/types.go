@@ -37,7 +37,8 @@ type StepSpec struct {
 	Headers  map[string]interface{} `yaml:"headers,omitempty"` // extra headers with $ref resolution
 	Body     interface{}            `yaml:"body,omitempty"`    // request body with $ref resolution
 
-	// proxy — also uses upstream, tool and vars
+	// proxy — also uses tool and vars
+	Backend          string   `yaml:"backend,omitempty"`
 	Relay            string   `yaml:"relay,omitempty"`
 	Transport        string   `yaml:"transport,omitempty"`
 	Via              []string `yaml:"via,omitempty"`

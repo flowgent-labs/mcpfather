@@ -68,6 +68,10 @@ func CommandNode(ctx context.Context, step *pipeline.StepConfig, rctx pipeline.S
 		return nil, err
 	}
 
+	if err := spec.Authorize(args); err != nil {
+		return nil, newCommandError("permission_denied", -1, "", "", err)
+	}
+
 	var path, localName string
 	if spec.Output.Mode == "file" {
 		if spec.Output.Path != "" {
@@ -219,7 +223,7 @@ func runCommandRPC(ctx context.Context, transport pipeline.CommandTransport, spe
 			hops = append(slices.Clone(hops), spec.Upstream)
 		}
 	}
-	name := pipeline.NamespaceSeparatorFromContext(ctx).Route(hops, namespace, pipeline.CommandToolName(ctx, spec.Command))
+	name := pipeline.NamespaceSeparatorFromContext(ctx).Route(hops, namespace, pipeline.VirtualToolName(ctx, spec.Command))
 	resp, err := transport.Send(ctx, pipeline.CommandRequest{
 		JSONRPC: "2.0", ID: id, Method: pipeline.CommandMethod, Name: name, Params: params,
 	})

@@ -421,19 +421,26 @@ func (r *compiledHTTPMiddlewareRegistry) retry(name string) (compiledRetryPolicy
 }
 
 func doPooledUpstreamRequest(req *http.Request) (*http.Response, error) {
+	if backendRequiresProxy("default") {
+		return nil, fmt.Errorf("backend %q uses Relay transport and requires a proxy step", "default")
+	}
 	client, err := currentHTTPMiddlewareRegistry().pool("")
 	if err != nil {
 		return nil, err
 	}
+	client, closeIdle := backendHTTPClient(client, backendTLS("default"))
+	defer closeIdle()
 	return client.Do(req)
 }
 
-func doResilientUpstreamRequest(ctx context.Context, poolName, retryName string, req *http.Request) (*http.Response, error) {
+func doResilientUpstreamRequest(ctx context.Context, poolName, retryName, backend string, req *http.Request) (*http.Response, error) {
 	registry := currentHTTPMiddlewareRegistry()
 	client, err := registry.pool(poolName)
 	if err != nil {
 		return nil, err
 	}
+	client, closeIdle := backendHTTPClient(client, backendTLS(backend))
+	defer closeIdle()
 	policy, err := registry.retry(retryName)
 	if err != nil {
 		return nil, err
@@ -601,6 +608,9 @@ func GetHTTPRequest(ctx context.Context) *http.Request {
 // All HTTP headers stored in ctx are forwarded to the upstream service.
 func ForwardRequest(ctx context.Context, upstreamBase string, method string, path string, args map[string]interface{}, pathKeys []string, contentType string) (*http.Response, error) {
 	const upstream = "default"
+	if backendRequiresProxy(upstream) {
+		return nil, fmt.Errorf("backend %q uses Relay transport and requires a proxy step", upstream)
+	}
 
 	// Build URL
 	upstreamURL := strings.TrimSuffix(upstreamBase, "/") + path
@@ -638,7 +648,7 @@ func ForwardRequest(ctx context.Context, upstreamBase string, method string, pat
 		} else {
 			bodyData = buildJSONBody(args, pathKeys)
 		}
-		bodyBytes, err = marshalUpstreamJSON(bodyData, relayNamespace(upstream), backendNamespaceSeparator())
+		bodyBytes, err = marshalUpstreamJSON(bodyData, relayNamespace(upstream), backendNamespaceSeparator(), backendStripMeta(upstream))
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
@@ -751,29 +761,52 @@ type NamedUpstreamHTTPClient struct{}
 
 func (c *NamedUpstreamHTTPClient) CommandTransport(upstream string) (pipeline.CommandTransport, error) {
 	cfg := GetConfig()
-	if cfg == nil || cfg.Upstream[upstream].Endpoint == "" {
-		return nil, fmt.Errorf("command upstream %q requires upstream.%s.endpoint", upstream, upstream)
+	if cfg == nil {
+		return nil, fmt.Errorf("command backends are not configured")
 	}
 	backend := cfg.Upstream[upstream]
-	transport, err := engine.NewHTTPCommandTransportWithRequestHook(backend.Endpoint, func(req *http.Request) error {
-		token, err := GetUpstreamToken(req.Context(), upstream)
+	endpoint, credential := backend.Endpoint, upstream
+	var proxyURL *url.URL
+	if backend.Kind == "command" {
+		relay := cfg.Upstream[backend.Transport]
+		if relay.RelayProtocol == "connect" {
+			proxyURL, _ = url.Parse(relay.Endpoint)
+		} else {
+			endpoint = relay.Endpoint
+			credential = backend.Transport
+		}
+	}
+	client, authClient, closeIdle := backendRouteClients(http.DefaultClient, credential, proxyURL, backend.Transport)
+	transport, err := engine.NewHTTPCommandTransportWithClient(endpoint, client, func(req *http.Request) error {
+		token, err := getUpstreamTokenWithClient(req.Context(), credential, authClient)
 		if err != nil {
 			return err
 		}
 		if token != "" {
-			header, value := backendCredential(upstream, token)
+			header, value := backendCredential(credential, token)
 		req.Header.Set(header, value)
 		}
-		if cookie, _ := staticUpstreamCookie(backend.Auth.Static); cookie != "" {
+		if cookie := backendCookie(credential); cookie != "" {
 			req.Header.Set("Cookie", cookie)
 		}
 		InjectTraceContext(req.Context(), req.Header)
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("upstream.%s.endpoint: %w", upstream, err)
+		closeIdle()
+		return nil, fmt.Errorf("command backend %q: %w", upstream, err)
 	}
-	return transport, nil
+	return backendCommandTransport{CommandTransport: transport, closeIdle: closeIdle}, nil
+}
+
+type backendCommandTransport struct {
+	pipeline.CommandTransport
+	closeIdle func()
+}
+
+func (t backendCommandTransport) Send(ctx context.Context, req pipeline.CommandRequest) (pipeline.CommandResponse, error) {
+	defer t.closeIdle()
+	return t.CommandTransport.Send(ctx, req)
 }
 
 // ValidateHTTPMiddleware resolves policy references during virtual tool
@@ -797,6 +830,9 @@ func (c *NamedUpstreamHTTPClient) ValidateHTTPMiddleware(pool, retry, method str
 }
 
 func (c *NamedUpstreamHTTPClient) Call(ctx context.Context, upstream, pool, retry, method, path string, queryParams, headers map[string]string, body interface{}) (*pipeline.HTTPResponse, error) {
+	if backendRequiresProxy(upstream) {
+		return nil, fmt.Errorf("backend %q uses Relay transport and requires a proxy step", upstream)
+	}
 	endpoint := GetNamedUpstreamEndpoint(upstream)
 	if endpoint == "" {
 		return nil, fmt.Errorf("extra_upstream %q not found in config", upstream)
@@ -815,7 +851,7 @@ func (c *NamedUpstreamHTTPClient) Call(ctx context.Context, upstream, pool, retr
 	var bodyBytes []byte
 	if body != nil && method != "GET" && method != "HEAD" {
 		var err error
-		bodyBytes, err = marshalUpstreamJSON(body, relayNamespace(upstream), backendNamespaceSeparator())
+		bodyBytes, err = marshalUpstreamJSON(body, relayNamespace(upstream), backendNamespaceSeparator(), backendStripMeta(upstream))
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
@@ -879,7 +915,7 @@ func (c *NamedUpstreamHTTPClient) Call(ctx context.Context, upstream, pool, retr
 	InjectTraceContext(ctx, req.Header)
 	LogRequest(method, fullURL, url.Values{}, req.Header, bodyBytes)
 
-	resp, err := doResilientUpstreamRequest(ctx, pool, retry, req)
+	resp, err := doResilientUpstreamRequest(ctx, pool, retry, upstream, req)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -963,13 +999,13 @@ func marshalJSONNoSci(v interface{}) ([]byte, error) {
 
 // marshalUpstreamJSON prefixes tool names in outbound JSON-RPC calls.
 // Raw fields preserve metadata and argument precision.
-func marshalUpstreamJSON(body any, upstream string, separator pipeline.NamespaceSeparator) ([]byte, error) {
+func marshalUpstreamJSON(body any, upstream string, separator pipeline.NamespaceSeparator, stripMeta bool) ([]byte, error) {
 	data, err := marshalJSONNoSci(body)
 	if err != nil {
 		return nil, err
 	}
 	if data[0] != '[' {
-		return setToolCallUpstream(data, upstream, separator)
+		return setToolCallUpstream(data, upstream, separator, stripMeta)
 	}
 
 	var batch []json.RawMessage
@@ -978,7 +1014,7 @@ func marshalUpstreamJSON(body any, upstream string, separator pipeline.Namespace
 	}
 	changed := false
 	for i, request := range batch {
-		batch[i], err = setToolCallUpstream(request, upstream, separator)
+		batch[i], err = setToolCallUpstream(request, upstream, separator, stripMeta)
 		if err != nil {
 			return nil, fmt.Errorf("JSON-RPC batch item %d: %w", i, err)
 		}
@@ -990,7 +1026,7 @@ func marshalUpstreamJSON(body any, upstream string, separator pipeline.Namespace
 	return json.Marshal(batch)
 }
 
-func setToolCallUpstream(data json.RawMessage, upstream string, separator pipeline.NamespaceSeparator) (json.RawMessage, error) {
+func setToolCallUpstream(data json.RawMessage, upstream string, separator pipeline.NamespaceSeparator, stripMeta bool) (json.RawMessage, error) {
 	if data[0] != '{' {
 		return data, nil
 	}
@@ -1015,7 +1051,7 @@ func setToolCallUpstream(data json.RawMessage, upstream string, separator pipeli
 		return nil, fmt.Errorf("tools/call params.name is required")
 	}
 	params["name"], _ = json.Marshal(separator.Qualify(upstream, name))
-	if raw := params["_meta"]; len(raw) != 0 && string(raw) != "null" {
+	if raw := params["_meta"]; stripMeta && len(raw) != 0 && string(raw) != "null" {
 		var meta map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &meta); err != nil {
 			return nil, fmt.Errorf("tools/call params._meta must be an object: %w", err)

@@ -29,6 +29,9 @@ func (g *Generator) GenerateHelpers() error {
 	if err := g.generateClientHelper("backends"); err != nil {
 		return err
 	}
+	if err := g.generateClientHelper("backend_http"); err != nil {
+		return err
+	}
 	return g.generateRequestLog()
 }
 

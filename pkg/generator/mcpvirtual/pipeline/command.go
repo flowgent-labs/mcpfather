@@ -44,6 +44,7 @@ type CommandSpec struct {
 	Output         CommandOutput     `yaml:"output,omitempty"`
 	RouteNamespace string            `yaml:"-"`
 	DirectTFS      bool              `yaml:"-"`
+	Permissions    *CommandPolicy    `yaml:"-"`
 }
 
 // UnmarshalYAML reads the legacy target key and normalizes it to Backend.
@@ -142,7 +143,7 @@ func (s *CommandSpec) Normalize() (CommandSpec, time.Duration, error) {
 			return CommandSpec{}, 0, fmt.Errorf("spec.transport must be a fixed upstream name")
 		}
 	}
-	if err := validateRelayHops(spec.Transport, spec.Via, DefaultNamespaceSeparator); err != nil {
+	if err := ValidateRelayHops(spec.Transport, spec.Via, DefaultNamespaceSeparator); err != nil {
 		return CommandSpec{}, 0, err
 	}
 	switch spec.Parse {
@@ -299,14 +300,14 @@ type CommandBackendResolver interface {
 	ResolveCommandBackend(CommandSpec) (CommandSpec, error)
 }
 
-type commandToolNameKey struct{}
+type virtualToolNameKey struct{}
 
-func WithCommandToolName(ctx context.Context, name string) context.Context {
-	return context.WithValue(ctx, commandToolNameKey{}, name)
+func WithVirtualToolName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, virtualToolNameKey{}, name)
 }
 
-func CommandToolName(ctx context.Context, fallback string) string {
-	if name, ok := ctx.Value(commandToolNameKey{}).(string); ok && name != "" {
+func VirtualToolName(ctx context.Context, fallback string) string {
+	if name, ok := ctx.Value(virtualToolNameKey{}).(string); ok && name != "" {
 		return name
 	}
 	return fallback
